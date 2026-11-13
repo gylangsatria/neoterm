@@ -179,8 +179,8 @@ Supporting M0 tasks (small, mandatory):
      paste follows bracketed-paste mode.
    - SGR mouse reporting + X10 fallback (click, drag, wheel 64/65) when a program
      requests `MOUSE_MODE`; otherwise the wheel drives scrollback/arrows.
-   **Missing**: word/line select, shift-click, autoscroll when dragging outside the
-   window, clickable links, primary selection (middle-click paste).
+   **Missing**: URL sniffing for plain-text links, primary selection (middle-click
+   paste).
 6. ~~Scrollbar + search.~~ **Done**:
    - `Screen::display_offset`/`set_display_offset`, scrollbar handle drawn and
      dragged in the 8 px strip on the right; hidden on the alt screen.
@@ -188,4 +188,11 @@ Supporting M0 tasks (small, mandatory):
      Enter = next, Shift+Enter = previous, Esc = close, matches wrap around and the
      viewport scrolls to the current match, which is highlighted. Keystrokes go to
      the find bar instead of the PTY while it is open.
-7. Next: `tmux`/`vttest` once the packages are available, then M2 (scripting).
+7. ~~Selection polish + OSC 8 links.~~ **Done**:
+   - double-click selects a word (`SelectionType::Semantic`), triple-click a line
+     (`SelectionType::Lines`), Shift+drag extends the existing selection.
+   - autoscroll: dragging above/below the grid scrolls the viewport one line per
+     frame while the selection sticks to the edge row.
+   - OSC 8 hyperlinks: pointer turns into a hand over the cell, tooltip shows the
+     URI, `Ctrl+click` opens it with `xdg-open`.
+8. Next: `tmux`/`vttest` once the packages are available, then M2 (SSH + jump hosts).

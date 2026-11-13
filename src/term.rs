@@ -255,6 +255,10 @@ impl Screen {
         self.term.selection = None;
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.term.selection.is_some()
+    }
+
     pub fn selection_text(&self) -> Option<String> {
         self.term.selection_to_string()
     }
@@ -440,6 +444,29 @@ mod tests {
         s.selection_update(0, 1);
         // Baris grid -2 (scrollback) tampil di baris viewport 0.
         assert_eq!(s.selection_rows(), Some((0, 0, 0, 1)));
+    }
+
+    #[test]
+    fn semantic_and_line_selections_expand() {
+        let mut s = Screen::new(20, 3, 100);
+        s.feed(b"hello world\r\nsecond line");
+        s.selection_start(0, 8, SelectionType::Semantic);
+        s.selection_update(0, 9);
+        assert_eq!(s.selection_text().as_deref(), Some("world"));
+        assert!(s.has_selection());
+        // Triple-klik = baris penuh, termasuk line-feed (trailing newline).
+        s.selection_start(1, 4, SelectionType::Lines);
+        assert_eq!(s.selection_text().as_deref(), Some("second line\n"));
+        s.selection_clear();
+        assert!(!s.has_selection());
+    }
+
+    #[test]
+    fn osc8_hyperlinks_land_on_cells() {
+        let mut s = screen();
+        s.feed(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
+        assert_eq!(s.cell(0, 0).hyperlink().unwrap().uri(), "https://example.com");
+        assert!(s.cell(0, 5).hyperlink().is_none());
     }
 
     #[test]

@@ -548,9 +548,23 @@ impl TermApp {
             return;
         }
 
-        // ponytail: seleksi hanya drag; belum ada word/line select, shift-click,
-        // atau autoscroll saat pointer keluar jendela.
-        if response.drag_started() {
+        // Hyperlink OSC 8: Ctrl+klik buka di browser. ponytail: belum ada sniffing
+        // URL polos di teks; tambah kalau memang diperlukan.
+        let link = self.screen.lock().unwrap().cell(row, col).hyperlink();
+        let mut opened_link = false;
+        if let Some(link) = &link {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            response.clone().on_hover_text(link.uri());
+            if response.clicked() && ui.input(|i| i.modifiers.ctrl) {
+                open_link(link.uri());
+                opened_link = true;
+            }
+        }
+
+        // Shift+drag memperluas seleksi yang sudah ada, bukan memulai yang baru.
+        let shift = ui.input(|i| i.modifiers.shift);
+        let extending = shift && self.screen.lock().unwrap().has_selection();
+        if response.drag_started() && !extending {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
                 self.screen
@@ -561,9 +575,33 @@ impl TermApp {
         } else if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
-                self.screen.lock().unwrap().selection_update(row, col);
+                let mut screen = self.screen.lock().unwrap();
+                // Autoscroll: pointer di luar grid menyeret viewport 1 baris/frame,
+                // seleksi tetap menempel di baris tepi karena `cell` meng-clamp.
+                if pos.y < grid.min.y {
+                    screen.scroll(1);
+                } else if pos.y > grid.max.y {
+                    screen.scroll(-1);
+                }
+                screen.selection_update(row, col);
             }
-        } else if response.clicked() {
+        } else if response.triple_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, _) = cell(pos);
+                self.screen
+                    .lock()
+                    .unwrap()
+                    .selection_start(row, 0, SelectionType::Lines);
+            }
+        } else if response.double_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, col) = cell(pos);
+                self.screen
+                    .lock()
+                    .unwrap()
+                    .selection_start(row, col, SelectionType::Semantic);
+            }
+        } else if response.clicked() && !opened_link {
             self.screen.lock().unwrap().selection_clear();
         }
     }
@@ -669,6 +707,12 @@ fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (
         }
     }
     (bytes, copy)
+}
+
+/// Buka URL lewat opener platform. ponytail: Linux saja (`xdg-open`); pakai crate
+/// `open` kalau macOS/Windows ikut disupport.
+fn open_link(uri: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
 }
 
 /// Offset scrollback dari posisi y di track: atas track = baris paling lama,

@@ -15,7 +15,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
 | Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
-| Mouse | SGR/X10 reporting (click, drag, wheel), drag selection, `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll), `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 

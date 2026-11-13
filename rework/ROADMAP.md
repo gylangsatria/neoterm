@@ -148,5 +148,12 @@ Tugas pendukung M0 (kecil, wajib):
    **Selesai** — `find_app()` + `WINDTERM_APP` sudah ada; `all` mereproduksi
    `526/269/383`. Tanpa `src/` WindTerm di tetangga repo, jalankan dengan
    `WINDTERM_APP=/media/gylang/DATA/Apps/WindTerm_2.7.0`.
-2. `cargo init` + M0: loader JSONC, registry action dari `out/actions.json`, `--dump`.
-3. Baru M1: renderer + PTY, uji dengan `vttest` dan `tmux`.
+2. ~~`cargo init` + M0: loader JSONC, registry action dari `out/actions.json`, `--dump`.~~
+   **Selesai** — `neoterm --dump` → `526 actions / 269 options`, 17 test hijau.
+3. ~~M1 headless: engine + PTY tanpa GUI.~~ **Selesai sebagian** (tanpa install):
+   `alacritty_terminal` + `portable-pty`, `--replay` (corpus) dan `--record`
+   (program nyata lewat PTY). Bukti: `htop` render penuh di alt-screen, `vi`
+   menerima input dan menulis file. **Belum**: `tmux` (tidak terpasang) dan
+   `vttest` (interaktif, diganti corpus in-crate).
+4. Berikutnya: renderer `egui` di atas `Screen` + input keyboard/mouse, lalu
+   `tmux`/`vttest` diverifikasi saat paketnya tersedia.

@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
@@ -60,6 +61,9 @@ pub struct Screen {
     events: Events,
     columns: usize,
     screen_lines: usize,
+    /// Regex terakhir + match terakhir, supaya `find` bisa lanjut ke berikutnya.
+    search: Option<(String, RegexSearch)>,
+    search_at: Option<Point>,
 }
 
 impl Screen {
@@ -73,6 +77,8 @@ impl Screen {
             events,
             columns,
             screen_lines,
+            search: None,
+            search_at: None,
         }
     }
 
@@ -83,6 +89,93 @@ impl Screen {
     /// Geser viewport ke scrollback; positif = ke baris lama.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(alacritty_terminal::grid::Scroll::Delta(lines));
+    }
+
+    /// Baris yang sedang di atas viewport, dihitung dari dasar (0 = di bawah).
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn set_display_offset(&mut self, offset: usize) {
+        let offset = offset.min(self.term.grid().history_size());
+        let delta = offset as i32 - self.display_offset() as i32;
+        self.scroll(delta);
+    }
+
+    /// Cari `needle` (regex; case-insensitive kalau tanpa huruf besar) mulai dari
+    /// match sebelumnya, memutar kembali ke ujung lain grid kalau perlu. Viewport
+    /// digeser supaya match terlihat. Hasil dalam koordinat viewport:
+    /// (baris awal, kolom awal, baris akhir, kolom akhir), akhir inklusif.
+    pub fn find(
+        &mut self,
+        needle: &str,
+        forward: bool,
+    ) -> Result<Option<(i32, usize, i32, usize)>, String> {
+        if needle.is_empty() {
+            self.clear_search();
+            return Ok(None);
+        }
+        if self.search.as_ref().is_none_or(|(cached, _)| cached != needle) {
+            let regex = RegexSearch::new(needle).map_err(|err| err.to_string())?;
+            self.search = Some((needle.to_owned(), regex));
+            self.search_at = None;
+        }
+
+        let top = Point::new(self.line(0), Column(0));
+        let bottom = Point::new(self.line(self.screen_lines - 1), Column(self.columns - 1));
+        let (_, regex) = self.search.as_mut().expect("baru diisi di atas");
+        let mut found = None;
+        // Percobaan kedua = putaran penuh dari ujung grid saat match sudah habis.
+        for attempt in 0..2 {
+            let (origin, direction) = match (self.search_at, forward) {
+                (Some(point), true) => (Self::advance(point, true, self.columns), Direction::Right),
+                (Some(point), false) => (Self::advance(point, false, self.columns), Direction::Left),
+                (None, true) => (top, Direction::Right),
+                (None, false) => (bottom, Direction::Left),
+            };
+            let side = if forward { Side::Right } else { Side::Left };
+            found = self.term.search_next(regex, origin, direction, side, None);
+            if found.is_some() || attempt == 1 {
+                break;
+            }
+            self.search_at = None;
+        }
+
+        self.search_at = found
+            .as_ref()
+            .map(|range| if forward { *range.end() } else { *range.start() });
+        let Some(range) = found else {
+            return Ok(None);
+        };
+        let (start, end) = (*range.start(), *range.end());
+        self.term.scroll_to_point(start);
+        let offset = self.display_offset() as i32;
+        Ok(Some((
+            start.line.0 + offset,
+            start.column.0,
+            end.line.0 + offset,
+            end.column.0,
+        )))
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search = None;
+        self.search_at = None;
+    }
+
+    /// Satu cell setelah/sebelum `point`, membungkus ke baris sebelahnya.
+    fn advance(point: Point, forward: bool, columns: usize) -> Point {
+        if forward {
+            if point.column.0 + 1 >= columns {
+                Point::new(point.line + 1, Column(0))
+            } else {
+                Point::new(point.line, Column(point.column.0 + 1))
+            }
+        } else if point.column.0 == 0 {
+            Point::new(point.line - 1, Column(columns - 1))
+        } else {
+            Point::new(point.line, Column(point.column.0 - 1))
+        }
     }
 
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
@@ -347,5 +440,43 @@ mod tests {
         s.selection_update(0, 1);
         // Baris grid -2 (scrollback) tampil di baris viewport 0.
         assert_eq!(s.selection_rows(), Some((0, 0, 0, 1)));
+    }
+
+    #[test]
+    fn find_reports_viewport_range_and_wraps() {
+        let mut s = Screen::new(10, 5, 100);
+        s.feed(b"alpha\r\nbeta\r\ngamma");
+        assert_eq!(s.find("beta", true).unwrap(), Some((1, 0, 1, 3)));
+        // Tidak ada match lagi di bawah, jadi memutar ke atas dan menemukan yang sama.
+        assert_eq!(s.find("beta", true).unwrap(), Some((1, 0, 1, 3)));
+        assert_eq!(s.find("beta", false).unwrap(), Some((1, 0, 1, 3)));
+        // Regex tidak valid = error, bukan panic.
+        assert!(s.find("(", true).is_err());
+        s.clear_search();
+        assert_eq!(s.find("", true).unwrap(), None);
+    }
+
+    #[test]
+    fn find_scrolls_the_viewport_to_the_match() {
+        let mut s = Screen::new(5, 3, 100);
+        for i in 0..10 {
+            s.feed(format!("L{i}\r\n").as_bytes());
+        }
+        assert!(s.display_offset() == 0);
+        let found = s.find("L0", true).unwrap();
+        assert_eq!(found, Some((0, 0, 0, 1)));
+        assert!(s.display_offset() > 0, "viewport harus ikut bergeser");
+    }
+
+    #[test]
+    fn set_display_offset_clamps_to_history() {
+        let mut s = Screen::new(5, 3, 100);
+        for i in 0..10 {
+            s.feed(format!("L{i}\r\n").as_bytes());
+        }
+        s.set_display_offset(9999);
+        assert_eq!(s.display_offset(), s.history_size());
+        s.set_display_offset(1);
+        assert_eq!(s.display_offset(), 1);
     }
 }

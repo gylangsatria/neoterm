@@ -180,6 +180,12 @@ Supporting M0 tasks (small, mandatory):
    - SGR mouse reporting + X10 fallback (click, drag, wheel 64/65) when a program
      requests `MOUSE_MODE`; otherwise the wheel drives scrollback/arrows.
    **Missing**: word/line select, shift-click, autoscroll when dragging outside the
-   window, clickable links, search, scrollbar, primary selection (middle-click
-   paste).
-6. Next: scrollbar + search, then `tmux`/`vttest` once the packages are available.
+   window, clickable links, primary selection (middle-click paste).
+6. ~~Scrollbar + search.~~ **Done**:
+   - `Screen::display_offset`/`set_display_offset`, scrollbar handle drawn and
+     dragged in the 8 px strip on the right; hidden on the alt screen.
+   - `Ctrl+Shift+F` opens a find bar (`Screen::find` wrapping `RegexSearch`):
+     Enter = next, Shift+Enter = previous, Esc = close, matches wrap around and the
+     viewport scrolls to the current match, which is highlighted. Keystrokes go to
+     the find bar instead of the PTY while it is open.
+7. Next: `tmux`/`vttest` once the packages are available, then M2 (scripting).

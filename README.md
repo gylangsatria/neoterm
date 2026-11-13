@@ -16,10 +16,11 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
 | Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
 | Mouse | SGR/X10 reporting (click, drag, wheel), drag selection, `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
-Not there yet: tabs/split panes, SSH/SFTP, saved sessions, search, scrollbar,
-script engine. Full list and cut list in ROADMAP §1.
+Not there yet: tabs/split panes, SSH/SFTP, saved sessions, script engine. Full
+list and cut list in ROADMAP §1.
 
 ## Build & run
 

@@ -64,6 +64,17 @@ impl Default for Palette {
     }
 }
 
+/// Lebar strip scrollbar di tepi kanan.
+const SCROLLBAR_WIDTH: f32 = 8.0;
+/// Overlay seleksi & match pencarian.
+fn selection_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80)
+}
+
+fn find_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0xd0, 0x90, 0x20, 0xa0)
+}
+
 struct TermApp {
     session: LocalSession,
     screen: Arc<Mutex<Screen>>,
@@ -71,6 +82,13 @@ struct TermApp {
     palette: Palette,
     title: String,
     snapshot: Option<Snapshot>,
+    /// Bar pencarian (Ctrl+Shift+F): `find_open` menyembunyikan input keyboard
+    /// dari PTY, `find_range` match saat ini dalam koordinat viewport.
+    find_open: bool,
+    find_focus: bool,
+    query: String,
+    find_error: Option<String>,
+    find_range: Option<(i32, usize, i32, usize)>,
 }
 
 /// `NEOTERM_SNAPSHOT=<file.ppm>`: ambil satu frame lalu keluar. Dipakai untuk
@@ -109,6 +127,11 @@ impl TermApp {
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(3),
             }),
+            find_open: false,
+            find_focus: false,
+            query: String::new(),
+            find_error: None,
+            find_range: None,
         }
     }
 
@@ -162,9 +185,24 @@ impl eframe::App for TermApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
 
+        // Ctrl+Shift+F: buka/tutup bar pencarian. egui-winit tidak menerjemahkan
+        // kombinasi ini, jadi aman di-consume di sini.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F)) {
+            self.find_open = !self.find_open;
+            self.find_focus = self.find_open;
+            if !self.find_open {
+                self.close_find();
+            }
+        }
+
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
-        let (input, copy) = encode_all(&events, mode, modifiers);
+        // Saat bar pencarian terbuka, ketikan jadi milik bar, bukan PTY.
+        let (input, copy) = if self.find_open {
+            (Vec::new(), false)
+        } else {
+            encode_all(&events, mode, modifiers)
+        };
 
         if copy {
             if let Some(text) = self.screen.lock().unwrap().selection_text() {
@@ -178,13 +216,22 @@ impl eframe::App for TermApp {
             let _ = self.session.write(&input);
         }
 
+        if self.find_open {
+            self.find_bar(ctx);
+        }
+
         let palette_bg = self.palette.bg;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette_bg))
             .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                let columns = ((rect.width() / cell_w).floor() as usize).max(2);
-                let rows = ((rect.height() / cell_h).floor() as usize).max(1);
+                let area = ui.max_rect();
+                // Grid menyisakan strip kanan untuk scrollbar supaya kolom stabil.
+                let grid = Rect::from_min_max(
+                    area.min,
+                    Pos2::new((area.max.x - SCROLLBAR_WIDTH).max(area.min.x), area.max.y),
+                );
+                let columns = ((grid.width() / cell_w).floor() as usize).max(2);
+                let rows = ((grid.height() / cell_h).floor() as usize).max(1);
                 let stale = {
                     let screen = self.screen.lock().unwrap();
                     screen.columns() != columns || screen.screen_lines() != rows
@@ -192,8 +239,8 @@ impl eframe::App for TermApp {
                 if stale {
                     let _ = self.session.resize(columns as u16, rows as u16);
                 }
-                self.paint(ui, rect, cell_w, cell_h);
-                self.pointer(ui, rect, cell_w, cell_h, mode);
+                self.paint(ui, area, grid, cell_w, cell_h);
+                self.pointer(ui, area, grid, cell_w, cell_h, mode);
             });
 
         // ponytail: repaint tetap 60fps; ganti dengan wake-up dari reader thread
@@ -204,7 +251,8 @@ impl eframe::App for TermApp {
 
 
 impl TermApp {
-    fn paint(&self, ui: &egui::Ui, rect: Rect, cell_w: f32, cell_h: f32) {
+    fn paint(&self, ui: &egui::Ui, area: Rect, grid: Rect, cell_w: f32, cell_h: f32) {
+        let rect = grid;
         let painter = ui.painter();
         let screen = self.screen.lock().unwrap();
         let columns = screen.columns();
@@ -255,21 +303,34 @@ impl TermApp {
             }
         }
 
-        // Seleksi digambar di atas teks (bukan mengubah warna cell) supaya
-        // tidak perlu menghitung ulang style per cell.
-        if let Some((first, start_col, last, end_col)) = screen.selection_rows() {
-            let highlight = Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80);
-            let last = last.min(screen.screen_lines() as i32 - 1);
-            for row in first.max(0)..=last {
-                let start = if row == first { start_col } else { 0 };
-                let end = if row == last { end_col.min(columns - 1) } else { columns - 1 };
-                let min = Pos2::new(
-                    rect.min.x + start as f32 * cell_w,
-                    rect.min.y + row as f32 * cell_h,
-                );
-                let size = Vec2::new(end.saturating_sub(start) as f32 * cell_w + cell_w, cell_h);
-                painter.rect_filled(Rect::from_min_size(min, size), 0.0, highlight);
-            }
+        // Seleksi & match pencarian digambar di atas teks (bukan mengubah warna
+        // cell) supaya tidak perlu menghitung ulang style per cell.
+        let lines = screen.screen_lines();
+        if let Some(range) = screen.selection_rows() {
+            Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, selection_color());
+        }
+        if let Some(range) = self.find_range {
+            Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, find_color());
+        }
+
+        // Scrollbar: hanya kalau ada scrollback (alt-screen tidak punya).
+        if !screen.alt_screen() && screen.history_size() > 0 {
+            let track =
+                Rect::from_min_max(Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y), area.max);
+            painter.rect_filled(track, 0.0, Color32::from_rgb(0x18, 0x18, 0x18));
+            let history = screen.history_size() as f32;
+            let rows = lines as f32;
+            let height = (track.height() * rows / (rows + history)).max(24.0);
+            let frac = 1.0 - screen.display_offset() as f32 / history;
+            let top = track.min.y + (track.height() - height) * frac;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(track.min.x + 1.0, top),
+                    Vec2::new(SCROLLBAR_WIDTH - 2.0, height),
+                ),
+                2.0,
+                Color32::from_rgb(0x50, 0x5a, 0x70),
+            );
         }
 
         let (cursor_row, cursor_col) = screen.cursor();
@@ -290,17 +351,140 @@ impl TermApp {
         }
     }
 
-    /// Mouse: reporting ke PTY kalau program memintanya, kalau tidak jadi
-    /// seleksi lokal. Wheel: tombol 64/65, panah di alt-screen, atau scrollback.
-    fn pointer(&mut self, ui: &egui::Ui, rect: Rect, cell_w: f32, cell_h: f32, mode: TermMode) {
-        let response = ui.interact(rect, ui.id().with("grid"), egui::Sense::click_and_drag());
+    /// Kotak highlight untuk rentang viewport (baris awal, kolom awal, baris
+    /// akhir, kolom akhir) dengan akhir inklusif.
+    #[allow(clippy::too_many_arguments)]
+    fn highlight(
+        painter: &egui::Painter,
+        grid: Rect,
+        cell_w: f32,
+        cell_h: f32,
+        columns: usize,
+        screen_lines: usize,
+        range: (i32, usize, i32, usize),
+        color: Color32,
+    ) {
+        let (first, start_col, last, end_col) = range;
+        let last = last.min(screen_lines as i32 - 1);
+        for row in first.max(0)..=last {
+            let start = if row == first { start_col } else { 0 };
+            let end = if row == last { end_col.min(columns - 1) } else { columns - 1 };
+            let min =
+                Pos2::new(grid.min.x + start as f32 * cell_w, grid.min.y + row as f32 * cell_h);
+            let size = Vec2::new(end.saturating_sub(start) as f32 * cell_w + cell_w, cell_h);
+            painter.rect_filled(Rect::from_min_size(min, size), 0.0, color);
+        }
+    }
+
+    /// Bar pencarian di atas grid: Enter = berikutnya, Shift+Enter = sebelumnya,
+    /// Esc = tutup. Pola dianggap regex (case-insensitive selama tanpa huruf besar).
+    fn find_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("find")
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
+                    .inner_margin(4.0),
+            )
+            .show(ctx, |ui| {
+                let (changed, next, previous, escape) = ui
+                    .horizontal(|ui| {
+                        ui.label("Find:");
+                        let text = ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .hint_text("regex")
+                                .desired_width(240.0),
+                        );
+                        if self.find_focus {
+                            text.request_focus();
+                            self.find_focus = false;
+                        }
+                        let keys = ui.input_mut(|i| {
+                            (
+                                i.consume_key(Modifiers::NONE, Key::Enter),
+                                i.consume_key(Modifiers::SHIFT, Key::Enter),
+                                i.consume_key(Modifiers::NONE, Key::Escape),
+                            )
+                        });
+                        (text.changed(), keys.0, keys.1, keys.2)
+                    })
+                    .inner;
+
+                if escape {
+                    self.close_find();
+                    self.find_open = false;
+                } else if next || previous {
+                    self.find(next);
+                } else if changed {
+                    self.find(true);
+                }
+                if let Some(error) = &self.find_error {
+                    ui.label(egui::RichText::new(error).color(Color32::LIGHT_RED));
+                }
+            });
+    }
+
+    fn find(&mut self, forward: bool) {
+        let query = self.query.clone();
+        match self.screen.lock().unwrap().find(&query, forward) {
+            Ok(range) => {
+                self.find_error = None;
+                self.find_range = range;
+            }
+            Err(error) => {
+                self.find_error = Some(error);
+                self.find_range = None;
+            }
+        }
+    }
+
+    fn close_find(&mut self) {
+        self.query.clear();
+        self.find_error = None;
+        self.find_range = None;
+        self.screen.lock().unwrap().clear_search();
+    }
+
+    /// Mouse: scrollbar, reporting ke PTY kalau program memintanya, kalau tidak
+    /// jadi seleksi lokal. Wheel: tombol 64/65, panah di alt-screen, atau scrollback.
+    fn pointer(
+        &mut self,
+        ui: &egui::Ui,
+        area: Rect,
+        grid: Rect,
+        cell_w: f32,
+        cell_h: f32,
+        mode: TermMode,
+    ) {
+        // Scrollbar dulu: klik/drag di strip kanan menggeser viewport, dan
+        // interaksi di strip itu tidak boleh ikut jadi seleksi.
+        if !mode.contains(TermMode::ALT_SCREEN) {
+            let history = self.screen.lock().unwrap().history_size();
+            if history > 0 {
+                let track = Rect::from_min_max(
+                    Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y),
+                    area.max,
+                );
+                let grab = ui.interact(track, ui.id().with("scrollbar"), egui::Sense::click_and_drag());
+                if (grab.clicked() || grab.dragged())
+                    && let Some(pos) = grab.interact_pointer_pos()
+                {
+                    let offset = offset_from_y(pos.y, track, history);
+                    self.screen.lock().unwrap().set_display_offset(offset);
+                }
+                if grab.hovered() || grab.dragged() {
+                    return;
+                }
+            }
+        }
+
+        let response = ui.interact(grid, ui.id().with("grid"), egui::Sense::click_and_drag());
         let (columns, rows) = {
             let screen = self.screen.lock().unwrap();
             (screen.columns(), screen.screen_lines())
         };
         let cell = |pos: Pos2| {
-            let col = ((pos.x - rect.min.x) / cell_w).floor().max(0.0) as usize;
-            let row = ((pos.y - rect.min.y) / cell_h).floor().max(0.0) as usize;
+            let col = ((pos.x - grid.min.x) / cell_w).floor().max(0.0) as usize;
+            let row = ((pos.y - grid.min.y) / cell_h).floor().max(0.0) as usize;
             (row.min(rows - 1), col.min(columns - 1))
         };
         let (mut row, mut col) = (0, 0);
@@ -485,6 +669,13 @@ fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (
         }
     }
     (bytes, copy)
+}
+
+/// Offset scrollback dari posisi y di track: atas track = baris paling lama,
+/// bawah = baris terbaru (offset 0).
+fn offset_from_y(y: f32, track: Rect, history: usize) -> usize {
+    let frac = ((y - track.min.y) / track.height()).clamp(0.0, 1.0);
+    ((1.0 - frac) * history as f32).round() as usize
 }
 
 /// Urutan mouse X10 atau SGR (kolom/baris 1-based, seperti protokol xterm).
@@ -691,6 +882,15 @@ mod tests {
         assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, true), b"\x1b[<0;1;1M");
         assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, false), b"\x1b[<0;1;1m");
         assert_eq!(mouse_bytes(TermMode::NONE, 0, 1, 2, true), b"\x1b[M\x20\x22\x23");
+    }
+
+    #[test]
+    fn scrollbar_position_maps_to_scrollback_offset() {
+        let track = Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(8.0, 500.0));
+        assert_eq!(offset_from_y(500.0, track, 100), 0); // bawah = terbaru
+        assert_eq!(offset_from_y(100.0, track, 100), 100); // atas = paling lama
+        assert_eq!(offset_from_y(300.0, track, 100), 50);
+        assert_eq!(offset_from_y(9999.0, track, 100), 0); // clamp di luar track
     }
 }
 

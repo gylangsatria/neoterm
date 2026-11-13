@@ -1,0 +1,72 @@
+{
+ "default.v10/global/reopen.history": {
+  "bytes": 856,
+  "kind": "binary",
+  "strings": []
+ },
+ "default.v10/terminal/onekeys.config": {
+  "bytes": 3471,
+  "encrypted_fields": [
+   "auth"
+  ],
+  "keys": {
+   "auth": "str",
+   "expect.password": "str",
+   "expect.username": "str",
+   "name": "str",
+   "type": "str",
+   "uuid": "str"
+  },
+  "kind": "json"
+ },
+ "default.v10/terminal/reopen.history": {
+  "bytes": 1683,
+  "kind": "binary",
+  "strings": [
+   "$<blob>",
+   "Zssh -p 4422 <blob>@newpam.kai.id",
+   "recent"
+  ]
+ },
+ "default.v10/terminal/schemes/linux/commands.history": {
+  "bytes": 15616,
+  "kind": "binary",
+  "strings": [
+   "<blob>"
+  ]
+ },
+ "default.v10/terminal/user.sessions": {
+  "bytes": 5716,
+  "encrypted_fields": [],
+  "keys": {
+   "process.arguments": "str",
+   "process.workingDirectory": "str",
+   "session.group": "str",
+   "session.icon": "str",
+   "session.label": "str",
+   "session.protocol": "str",
+   "session.system": "str",
+   "session.target": "str",
+   "session.uuid": "str"
+  },
+  "kind": "json"
+ },
+ "default.v10/user.config": {
+  "bytes": 474,
+  "encrypted_fields": [
+   "application.fingerprint"
+  ],
+  "keys": {
+   "application.fingerprint": "str",
+   "application.language": "str",
+   "application.masterPassword": "bool",
+   "filer.hiddenItemsVisible": "bool",
+   "filer.lastDownloadFolder": "str",
+   "filer.lastUploadFolder": "str",
+   "tabbar.hoverToSelect": "int",
+   "terminal.loginWizard.defaultAuthType": "str",
+   "text.zoomFactor": "int"
+  },
+  "kind": "json"
+ }
+}

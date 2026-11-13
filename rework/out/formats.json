@@ -1,0 +1,530 @@
+{
+ ".actions": {
+  "count": 1,
+  "keys": {
+   "global/wind.actions": [
+    "Application.Exit",
+    "Application.NewWindow",
+    "Application.OpenProfileDialog",
+    "Application.SetWindowOpacity",
+    "Application.SetWindowOpaque",
+    "Application.SetWindowTranslucent",
+    "Application.SetWindowTransparent",
+    "Application.ThemeList",
+    "Dock.TogglePaneExplorer",
+    "Dock.TogglePaneFiler",
+    "Dock.TogglePaneOutline",
+    "Dock.TogglePaneOutput",
+    "Dock.TogglePaneProject",
+    "Dock.TogglePaneSender",
+    "Dock.TogglePaneSession",
+    "Dock.TogglePaneShell",
+    "Dock.TogglePaneTransfer",
+    "Editor.CopyFileName",
+    "Editor.CopyFilePath",
+    "Editor.InsertFile",
+    "Editor.InsertFileName",
+    "Editor.InsertFilePath",
+    "Editor.InsertLongTime",
+    "Editor.InsertShortTime",
+    "Editor.LoadEncodingList",
+    "Editor.NewFile",
+    "Editor.OpenFile",
+    "Editor.OpenSelection",
+    "Editor.RedoList",
+    "Editor.Save",
+    "Editor.SaveAll",
+    "Editor.SaveAs",
+    "Editor.SaveCopyAs",
+    "Editor.SaveSelectionAs",
+    "Editor.SchemeList",
+    "Editor.Stash",
+    "Editor.UndoList",
+    "FilerPane.AutoSyncTerminalFolder",
+    "FilerPane.Cdup",
+    "FilerPane.CopyDirectoryName"
+   ]
+  },
+  "samples": [
+   "global/wind.actions"
+  ]
+ },
+ ".applet": {
+  "count": 3,
+  "keys": {
+   "terminal/applets/sysmon/linux/sysmon.applet": [
+    "author",
+    "init",
+    "name",
+    "type",
+    "uuid",
+    "version"
+   ],
+   "terminal/applets/sysmon/macos/sysmon.applet": [
+    "author",
+    "init",
+    "name",
+    "type",
+    "uuid",
+    "version"
+   ],
+   "terminal/applets/sysmon/windows/sysmon.applet": [
+    "author",
+    "init",
+    "name",
+    "type",
+    "uuid",
+    "version"
+   ]
+  },
+  "samples": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet"
+  ]
+ },
+ ".appletbar": {
+  "count": 5,
+  "keys": {
+   "terminal/schemes/linux/linux.appletbar": [
+    "import"
+   ],
+   "terminal/schemes/powershell/powershell.appletbar": [
+    "import"
+   ],
+   "terminal/schemes/wsl/wsl.appletbar": [
+    "import"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.appletbar",
+   "terminal/schemes/wsl/wsl.appletbar",
+   "terminal/schemes/powershell/powershell.appletbar"
+  ]
+ },
+ ".command": {
+  "count": 3814,
+  "keys": {
+   "terminal/commands/linux/cat.command": [
+    "description",
+    "options",
+    "synopses"
+   ],
+   "terminal/commands/linux/clear.command": [
+    "description",
+    "options",
+    "synopses"
+   ],
+   "terminal/commands/linux/whereis.command": [
+    "description",
+    "options",
+    "synopses"
+   ]
+  },
+  "samples": [
+   "terminal/commands/linux/clear.command",
+   "terminal/commands/linux/cat.command",
+   "terminal/commands/linux/whereis.command"
+  ]
+ },
+ ".complete": {
+  "count": 5,
+  "keys": {
+   "terminal/schemes/linux/linux.complete": [
+    "regions"
+   ],
+   "terminal/schemes/powershell/powershell.complete": [
+    "regions"
+   ],
+   "terminal/schemes/wsl/wsl.complete": [
+    "regions"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.complete",
+   "terminal/schemes/wsl/wsl.complete",
+   "terminal/schemes/powershell/powershell.complete"
+  ]
+ },
+ ".config": {
+  "count": 7,
+  "keys": {
+   "global/wind.config": [
+    "application.autoSaveHistoryInterval",
+    "application.language",
+    "application.lockScreenTimeout",
+    "application.proxy",
+    "application.proxyDns",
+    "application.searchEngines",
+    "application.themeGui",
+    "application.themeText",
+    "application.windowOpacity",
+    "editor.commandModeEnabled",
+    "editor.hugeFileThreshold",
+    "editor.startupSessions",
+    "editor.text.hideCursorOnTyping",
+    "editor.text.trimTrailingWhitespaceOnSave",
+    "filer.hiddenItemsVisible",
+    "focusMode.openFocusModeDialog",
+    "focusMode.settings",
+    "grep.leadingContextLines",
+    "grep.trailingContextLines",
+    "outline.symbolPreviewEnabled",
+    "output.tabbarVisible",
+    "quickbar.showCommandsInOrder",
+    "quickbar.showGroupTitle",
+    "quickbar.showMultipleGroups",
+    "tabbar.doubleClickAction",
+    "tabbar.hoverToSelect",
+    "tabbar.middleClickAction",
+    "tabbar.rightClickAction",
+    "tabbar.selectionBehaviorOnRemove",
+    "tabbar.showSequenceNumbers",
+    "tabbar.textElideMode",
+    "tabbar.thumbnailRatio",
+    "terminal.altScreen.pasteDialog",
+    "terminal.askBeforeCloseTab",
+    "terminal.askBeforeCloseWindow",
+    "terminal.autoComplete.completeCommandName",
+    "terminal.autoComplete.completeCommandOption",
+    "terminal.autoComplete.completeCommandParameter",
+    "terminal.autoComplete.completeHistoryCommand",
+    "terminal.autoComplete.completeQuickCommand"
+   ],
+   "profiles.config": [
+    "path"
+   ],
+   "terminal/configs/session.config": [
+    "filer.autoSyncTerminalFolder",
+    "modem.alwaysUseDownloadFolder",
+    "modem.defaultUploadProtocol",
+    "process.locale",
+    "serial.baudRate",
+    "serial.dataBits",
+    "serial.flowControl",
+    "serial.parity",
+    "serial.stopBits",
+    "session.allowRemoteReadClipboard",
+    "session.allowRemoteWriteClipboard",
+    "session.autoExecutionDelay",
+    "session.charset",
+    "session.connectionTimeout",
+    "session.icon",
+    "session.keepAlive",
+    "session.logFilePath",
+    "session.logFileSize",
+    "session.logOption",
+    "session.logPattern",
+    "session.logType",
+    "session.proxy",
+    "session.proxyDns",
+    "session.proxyWorkingDirectory",
+    "session.system",
+    "session.tcpKeepAlive",
+    "session.tcpLowDelay",
+    "session.tcpReceiveBufferSize",
+    "session.tcpSendBufferSize",
+    "session.term",
+    "sftp.fileCreationPermissions",
+    "sftp.fixInvalidPathCharacters",
+    "sftp.folderCreationPermissions",
+    "sftp.preserveOriginalFileModifyTime",
+    "sftp.preserveOriginalFolderModifyTime",
+    "shell.sysmon",
+    "ssh.agentForwarding",
+    "ssh.authAgent",
+    "ssh.authGssapiWithMic",
+    "ssh.authKeyboardInteractive"
+   ]
+  },
+  "samples": [
+   "profiles.config",
+   "global/wind.config",
+   "terminal/configs/session.config"
+  ]
+ },
+ ".fold": {
+  "count": 7,
+  "keys": {
+   "terminal/schemes/linux/linux.fold": [
+    "greedy",
+    "patterns",
+    "regions",
+    "type"
+   ],
+   "terminal/schemes/powershell/powershell.fold": [
+    "greedy",
+    "patterns",
+    "regions",
+    "type"
+   ],
+   "terminal/schemes/wsl/wsl.fold": [
+    "greedy",
+    "patterns",
+    "regions",
+    "type"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.fold",
+   "terminal/schemes/wsl/wsl.fold",
+   "terminal/schemes/powershell/powershell.fold"
+  ]
+ },
+ ".keymaps": {
+  "count": 1,
+  "keys": {
+   "global/wind.keymaps": [
+    "keys",
+    "modes",
+    "script"
+   ]
+  },
+  "samples": [
+   "global/wind.keymaps"
+  ]
+ },
+ ".lexer": {
+  "count": 7,
+  "keys": {
+   "terminal/schemes/linux/linux.lexer": [
+    "name",
+    "patterns",
+    "repository",
+    "scopeName"
+   ],
+   "terminal/schemes/powershell/powershell.lexer": [
+    "name",
+    "patterns",
+    "repository",
+    "scopeName"
+   ],
+   "terminal/schemes/wsl/wsl.lexer": [
+    "name",
+    "patterns",
+    "repository",
+    "scopeName"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.lexer",
+   "terminal/schemes/wsl/wsl.lexer",
+   "terminal/schemes/powershell/powershell.lexer"
+  ]
+ },
+ ".locale": {
+  "count": 34,
+  "keys": {
+   "global/locales/ar.locale": [
+    "contributors",
+    "language",
+    "layoutDirection",
+    "translations"
+   ],
+   "global/locales/fr.locale": [
+    "contributors",
+    "language",
+    "layoutDirection",
+    "translations"
+   ],
+   "global/locales/uk.locale": [
+    "contributors",
+    "language",
+    "layoutDirection",
+    "translations"
+   ]
+  },
+  "samples": [
+   "global/locales/fr.locale",
+   "global/locales/ar.locale",
+   "global/locales/uk.locale"
+  ]
+ },
+ ".outline": {
+  "count": 7,
+  "keys": {
+   "terminal/schemes/linux/linux.outline": [
+    "patterns",
+    "regions",
+    "type"
+   ],
+   "terminal/schemes/powershell/powershell.outline": [
+    "patterns",
+    "regions",
+    "type"
+   ],
+   "terminal/schemes/wsl/wsl.outline": [
+    "patterns",
+    "regions",
+    "type"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.outline",
+   "terminal/schemes/wsl/wsl.outline",
+   "terminal/schemes/powershell/powershell.outline"
+  ]
+ },
+ ".pair": {
+  "count": 7,
+  "keys": {
+   "terminal/schemes/linux/linux.pair": [
+    "barriers",
+    "blocks",
+    "masks"
+   ],
+   "terminal/schemes/powershell/powershell.pair": [
+    "barriers",
+    "blocks",
+    "masks"
+   ],
+   "terminal/schemes/wsl/wsl.pair": [
+    "barriers",
+    "blocks",
+    "masks"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.pair",
+   "terminal/schemes/wsl/wsl.pair",
+   "terminal/schemes/powershell/powershell.pair"
+  ]
+ },
+ ".palette": {
+  "count": 2,
+  "keys": {
+   "global/palettes/calculator.palette": [
+    "comment",
+    "events",
+    "filterable",
+    "script",
+    "trigger"
+   ],
+   "global/palettes/goto-line.palette": [
+    "comment",
+    "events",
+    "filterable",
+    "script",
+    "trigger"
+   ]
+  },
+  "samples": [
+   "global/palettes/calculator.palette",
+   "global/palettes/goto-line.palette"
+  ]
+ },
+ ".protocol": {
+  "count": 1,
+  "keys": {
+   "terminal/protocols/telnet.protocol": [
+    "protocol"
+   ]
+  },
+  "samples": [
+   "terminal/protocols/telnet.protocol"
+  ]
+ },
+ ".system": {
+  "count": 8,
+  "keys": {
+   "terminal/schemes/linux/linux.system": [
+    "Abbreviation",
+    "CaseSensitive",
+    "Catalog",
+    "Description",
+    "System",
+    "lexer",
+    "supportsDetectShellCwd"
+   ],
+   "terminal/schemes/powershell/powershell.system": [
+    "Abbreviation",
+    "CaseSensitive",
+    "Catalog",
+    "Description",
+    "System",
+    "lexer"
+   ],
+   "terminal/schemes/wsl/wsl.system": [
+    "Abbreviation",
+    "CaseSensitive",
+    "Catalog",
+    "Description",
+    "System",
+    "lexer",
+    "supportsDetectShellCwd"
+   ]
+  },
+  "samples": [
+   "terminal/schemes/linux/linux.system",
+   "terminal/schemes/wsl/wsl.system",
+   "terminal/schemes/powershell/powershell.system"
+  ]
+ },
+ ".term": {
+  "count": 10,
+  "keys": {
+   "terminal/terms/vt220.term": [
+    "deviceAttributes",
+    "input",
+    "output"
+   ],
+   "terminal/terms/vt340.term": [
+    "deviceAttributes",
+    "input",
+    "output"
+   ],
+   "terminal/terms/vt420.term": [
+    "deviceAttributes",
+    "input",
+    "output"
+   ]
+  },
+  "samples": [
+   "terminal/terms/vt220.term",
+   "terminal/terms/vt420.term",
+   "terminal/terms/vt340.term"
+  ]
+ },
+ ".theme": {
+  "count": 10,
+  "keys": {
+   "global/themes/dige-black/scheme.theme": [
+    "scopes",
+    "styles"
+   ]
+  },
+  "samples": [
+   "global/themes/dige-black/gui.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-black/icon.theme"
+  ]
+ },
+ ".variables": {
+  "count": 1,
+  "keys": {
+   "global/wind.variables": [
+    "AppDir",
+    "BufferText",
+    "CaretColumn",
+    "CaretLine",
+    "CaretLineOffset",
+    "CurrentChar",
+    "CurrentLineText",
+    "CurrentWordText",
+    "Date",
+    "DateTime",
+    "FileDir",
+    "FileExt",
+    "FileName",
+    "FileNameNoExt",
+    "FilePath",
+    "Scheme",
+    "Selection",
+    "Time"
+   ]
+  },
+  "samples": [
+   "global/wind.variables"
+  ]
+ }
+}

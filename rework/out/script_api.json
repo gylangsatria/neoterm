@@ -1,0 +1,1328 @@
+{
+ "action": {
+  "checkable": [
+   "global/wind.actions"
+  ],
+  "checked": [
+   "global/wind.actions"
+  ],
+  "enabled": [
+   "global/wind.actions"
+  ],
+  "text": [
+   "global/wind.actions"
+  ],
+  "visible": [
+   "global/wind.actions"
+  ]
+ },
+ "application": {
+  "autoSaveHistoryInterval": [
+   "global/wind.config"
+  ],
+  "copy": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "exit": [
+   "global/wind.actions"
+  ],
+  "language": [
+   "global/wind.config"
+  ],
+  "lockScreenTimeout": [
+   "global/wind.config"
+  ],
+  "openProfileDialog": [
+   "global/wind.actions"
+  ],
+  "openWindow": [
+   "global/wind.actions"
+  ],
+  "properties": [
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "proxy": [
+   "global/wind.config"
+  ],
+  "proxyDns": [
+   "global/wind.config"
+  ],
+  "searchEngines": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "setTheme": [
+   "global/wind.actions"
+  ],
+  "setWindowOpacity": [
+   "global/wind.actions"
+  ],
+  "theme": [
+   "global/wind.actions"
+  ],
+  "themeGui": [
+   "global/wind.config"
+  ],
+  "themeText": [
+   "global/wind.config"
+  ],
+  "themes": [
+   "global/wind.actions"
+  ],
+  "windowOpacity": [
+   "global/wind.config"
+  ]
+ },
+ "button": {
+  "checkable": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "checked": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "clicked": [
+   "terminal/configs/statusbar.config"
+  ],
+  "elideMode": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "enabled": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "menu": [
+   "terminal/configs/statusbar.config"
+  ],
+  "popupMode": [
+   "terminal/configs/statusbar.config"
+  ],
+  "setChecked": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "text": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet",
+   "terminal/configs/statusbar.config"
+  ],
+  "toggled": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "toolTip": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "visible": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet",
+   "terminal/configs/statusbar.config"
+  ]
+ },
+ "editor": {
+  "activeView": [
+   "global/wind.actions"
+  ],
+  "commandModeEnabled": [
+   "global/wind.config"
+  ],
+  "hugeFileThreshold": [
+   "global/wind.config"
+  ],
+  "insertFileDialog": [
+   "global/wind.actions"
+  ],
+  "open": [
+   "global/wind.actions"
+  ],
+  "openFileDialog": [
+   "global/wind.actions"
+  ],
+  "output": [
+   "global/wind.keymaps"
+  ],
+  "saveAll": [
+   "global/wind.actions"
+  ],
+  "schemeNames": [
+   "global/wind.actions"
+  ],
+  "startupSessions": [
+   "global/wind.config"
+  ],
+  "text": [
+   "global/wind.config"
+  ]
+ },
+ "file": {
+  "By": [
+   "terminal/commands/linux/less.command"
+  ],
+  "Pathspec": [
+   "terminal/commands/git/git add.command"
+  ],
+  "Use": [
+   "terminal/commands/git/git commit.command",
+   "terminal/commands/git/git tag.command"
+  ],
+  "grep": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ]
+ },
+ "filer": {
+  "autoSyncTerminalFolder": [
+   "terminal/configs/session.config"
+  ],
+  "canGoBackward": [
+   "global/wind.actions"
+  ],
+  "canGoForward": [
+   "global/wind.actions"
+  ],
+  "cd": [
+   "global/wind.actions"
+  ],
+  "cdUp": [
+   "global/wind.actions"
+  ],
+  "copyDirectoryName": [
+   "global/wind.actions"
+  ],
+  "copyDirectoryNameToTerminal": [
+   "global/wind.actions"
+  ],
+  "copyDirectoryPath": [
+   "global/wind.actions"
+  ],
+  "copyDirectoryPathToTerminal": [
+   "global/wind.actions"
+  ],
+  "copySelectedNames": [
+   "global/wind.actions"
+  ],
+  "copySelectedNamesToTerminal": [
+   "global/wind.actions"
+  ],
+  "copySelectedPaths": [
+   "global/wind.actions"
+  ],
+  "copySelectedPathsToTerminal": [
+   "global/wind.actions"
+  ],
+  "download": [
+   "global/wind.actions"
+  ],
+  "goBackward": [
+   "global/wind.actions"
+  ],
+  "goForward": [
+   "global/wind.actions"
+  ],
+  "gotoAddressBar": [
+   "global/wind.actions"
+  ],
+  "hasSelection": [
+   "global/wind.actions"
+  ],
+  "hiddenItemsVisible": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "localSystemMode": [
+   "global/wind.actions"
+  ],
+  "mkDir": [
+   "global/wind.actions"
+  ],
+  "mkFile": [
+   "global/wind.actions"
+  ],
+  "mkLink": [
+   "global/wind.actions"
+  ],
+  "moveTo": [
+   "global/wind.actions"
+  ],
+  "open": [
+   "global/wind.actions"
+  ],
+  "openDefaultEditorDialog": [
+   "global/wind.actions"
+  ],
+  "openWithDefaultEditor": [
+   "global/wind.actions"
+  ],
+  "property": [
+   "global/wind.actions"
+  ],
+  "recentPaths": [
+   "global/wind.actions"
+  ],
+  "refresh": [
+   "global/wind.actions"
+  ],
+  "remove": [
+   "global/wind.actions"
+  ],
+  "rename": [
+   "global/wind.actions"
+  ],
+  "rootPath": [
+   "global/wind.actions"
+  ],
+  "syncTerminalFolder": [
+   "global/wind.actions"
+  ],
+  "syncTerminalFolderMode": [
+   "global/wind.actions"
+  ],
+  "upload": [
+   "global/wind.actions"
+  ]
+ },
+ "host": {
+  "If": [
+   "terminal/commands/linux/sudo.command",
+   "terminal/commands/linux/sudoedit.command"
+  ]
+ },
+ "modem": {
+  "alwaysUseDownloadFolder": [
+   "terminal/configs/session.config"
+  ],
+  "defaultUploadProtocol": [
+   "terminal/configs/session.config"
+  ]
+ },
+ "process": {
+  "locale": [
+   "terminal/configs/session.config"
+  ]
+ },
+ "serial": {
+  "baudRate": [
+   "terminal/configs/session.config"
+  ],
+  "dataBits": [
+   "terminal/configs/session.config"
+  ],
+  "flowControl": [
+   "terminal/configs/session.config"
+  ],
+  "parity": [
+   "terminal/configs/session.config"
+  ],
+  "stopBits": [
+   "terminal/configs/session.config"
+  ]
+ },
+ "session": {
+  "When": [
+   "terminal/commands/git/git am.command"
+  ],
+  "allowRemoteReadClipboard": [
+   "terminal/configs/session.config"
+  ],
+  "allowRemoteWriteClipboard": [
+   "terminal/configs/session.config"
+  ],
+  "autoExecutionDelay": [
+   "terminal/configs/session.config"
+  ],
+  "charset": [
+   "terminal/configs/session.config"
+  ],
+  "connectionTimeout": [
+   "terminal/configs/session.config"
+  ],
+  "duplicate": [
+   "global/wind.actions"
+  ],
+  "hasSelection": [
+   "global/wind.actions"
+  ],
+  "icon": [
+   "terminal/configs/session.config"
+  ],
+  "importExternalSessions": [
+   "global/wind.actions"
+  ],
+  "keepAlive": [
+   "terminal/configs/session.config"
+  ],
+  "logFilePath": [
+   "terminal/configs/session.config"
+  ],
+  "logFileSize": [
+   "terminal/configs/session.config"
+  ],
+  "logOption": [
+   "terminal/configs/session.config"
+  ],
+  "logPattern": [
+   "terminal/configs/session.config"
+  ],
+  "logType": [
+   "terminal/configs/session.config"
+  ],
+  "moveTo": [
+   "global/wind.actions"
+  ],
+  "newSession": [
+   "global/wind.actions"
+  ],
+  "open": [
+   "global/wind.actions"
+  ],
+  "property": [
+   "global/wind.actions"
+  ],
+  "proxy": [
+   "terminal/configs/session.config"
+  ],
+  "proxyDns": [
+   "terminal/configs/session.config"
+  ],
+  "proxyWorkingDirectory": [
+   "terminal/configs/session.config"
+  ],
+  "remove": [
+   "global/wind.actions"
+  ],
+  "system": [
+   "terminal/configs/session.config"
+  ],
+  "tcpKeepAlive": [
+   "terminal/configs/session.config"
+  ],
+  "tcpLowDelay": [
+   "terminal/configs/session.config"
+  ],
+  "tcpReceiveBufferSize": [
+   "terminal/configs/session.config"
+  ],
+  "tcpSendBufferSize": [
+   "terminal/configs/session.config"
+  ],
+  "term": [
+   "terminal/configs/session.config"
+  ]
+ },
+ "shell": {
+  "sysmon": [
+   "terminal/configs/session.config"
+  ]
+ },
+ "terminal": {
+  "activeView": [
+   "global/wind.actions",
+   "global/wind.keymaps",
+   "terminal/configs/statusbar.config"
+  ],
+  "altModifierKey": [
+   "terminal/configs/session.config"
+  ],
+  "altScreen": [
+   "global/wind.config"
+  ],
+  "ansiBlack": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBlue": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightBlack": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme",
+   "terminal/configs/triggers.config"
+  ],
+  "ansiBrightBlue": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightCyan": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightGreen": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightMagenta": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightRed": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightWhite": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiBrightYellow": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiCyan": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiGreen": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiMagenta": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiRed": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiWhite": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "ansiYellow": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "answerBack": [
+   "terminal/configs/session.config"
+  ],
+  "askBeforeCloseTab": [
+   "global/wind.config"
+  ],
+  "askBeforeCloseWindow": [
+   "global/wind.config"
+  ],
+  "autoComplete": [
+   "global/wind.config"
+  ],
+  "autoWrapMode": [
+   "terminal/configs/session.config"
+  ],
+  "backspaceKey": [
+   "terminal/configs/session.config"
+  ],
+  "bellInterval": [
+   "terminal/configs/session.config"
+  ],
+  "bellStyle": [
+   "terminal/configs/session.config"
+  ],
+  "commandHistory": [
+   "global/wind.config"
+  ],
+  "cursorKeysMode": [
+   "terminal/configs/session.config"
+  ],
+  "deleteKey": [
+   "terminal/configs/session.config"
+  ],
+  "duplicateSSHChannel": [
+   "global/wind.actions"
+  ],
+  "duplicateSession": [
+   "global/wind.actions"
+  ],
+  "eraseWithBackground": [
+   "terminal/configs/session.config"
+  ],
+  "expect": [
+   "global/wind.config"
+  ],
+  "filer": [
+   "global/wind.keymaps"
+  ],
+  "formatOtherKeys": [
+   "terminal/configs/session.config"
+  ],
+  "localModeEnabled": [
+   "global/wind.config"
+  ],
+  "loginWizard": [
+   "global/wind.config"
+  ],
+  "metaModifierKey": [
+   "terminal/configs/session.config"
+  ],
+  "mouseTracking": [
+   "global/wind.config"
+  ],
+  "newLineMode": [
+   "terminal/configs/session.config"
+  ],
+  "numericKeypadMode": [
+   "terminal/configs/session.config"
+  ],
+  "onekey": [
+   "global/wind.config"
+  ],
+  "open": [
+   "global/wind.actions"
+  ],
+  "openDefaultSessionSettings": [
+   "global/wind.actions"
+  ],
+  "openOneKeysDialog": [
+   "global/wind.actions"
+  ],
+  "openSessionDialog": [
+   "global/wind.actions"
+  ],
+  "openSyncInputDialog": [
+   "global/wind.actions"
+  ],
+  "openTriggersDialog": [
+   "global/wind.actions"
+  ],
+  "openTunnelsDialog": [
+   "global/wind.actions"
+  ],
+  "outline": [
+   "global/wind.keymaps"
+  ],
+  "prompt": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "reverseScreenMode": [
+   "terminal/configs/session.config"
+  ],
+  "rightClickAction": [
+   "global/wind.config"
+  ],
+  "schemeNames": [
+   "global/wind.actions"
+  ],
+  "screen": [
+   "global/wind.config"
+  ],
+  "sender": [
+   "global/wind.keymaps"
+  ],
+  "session": [
+   "global/wind.keymaps"
+  ],
+  "startupSessions": [
+   "global/wind.config"
+  ],
+  "text": [
+   "global/wind.config"
+  ],
+  "transfer": [
+   "global/wind.keymaps"
+  ],
+  "usernameEchoMode": [
+   "global/wind.config"
+  ],
+  "view": [
+   "global/wind.keymaps",
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet",
+   "terminal/configs/statusbar.config"
+  ],
+  "viewActivated": [
+   "terminal/configs/statusbar.config"
+  ]
+ },
+ "text": {
+  "alternatingHexColumnColors": [
+   "global/wind.config"
+  ],
+  "alternatingLineColors": [
+   "global/wind.config"
+  ],
+  "autoCopySelection": [
+   "global/wind.config"
+  ],
+  "canRedo": [
+   "global/wind.actions"
+  ],
+  "canUndo": [
+   "global/wind.actions"
+  ],
+  "cancelAutoComplete": [
+   "global/wind.keymaps"
+  ],
+  "caretBlink": [
+   "global/wind.config"
+  ],
+  "caretLine": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "caretPeriod": [
+   "global/wind.config"
+  ],
+  "caretPosition": [
+   "global/wind.keymaps"
+  ],
+  "caretShape": [
+   "global/wind.config"
+  ],
+  "caretWidth": [
+   "global/wind.config"
+  ],
+  "charSpaceFactor": [
+   "global/wind.config"
+  ],
+  "columnMarkerColumns": [
+   "global/wind.config"
+  ],
+  "columnMarkerStyle": [
+   "global/wind.config"
+  ],
+  "columnMarkerVisible": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "controlChar": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "copy": [
+   "global/wind.actions"
+  ],
+  "default": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "detectIndentation": [
+   "global/wind.config"
+  ],
+  "eol": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "eolVisible": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "eraseFreeTypeRange": [
+   "global/wind.actions"
+  ],
+  "fold": [
+   "global/wind.actions"
+  ],
+  "folded": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "fontFamily1": [
+   "global/wind.config"
+  ],
+  "fontSize": [
+   "global/wind.config"
+  ],
+  "fontWeight": [
+   "global/wind.config"
+  ],
+  "getRegister": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "gotoLine": [
+   "global/palettes/goto-line.palette"
+  ],
+  "gotoPosition": [
+   "global/wind.keymaps"
+  ],
+  "hexBase": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "hexColumns": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "hexDivisionColumns": [
+   "global/wind.config"
+  ],
+  "hexGroupChars": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "hiddenMargins": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "hideCursorOnTyping": [
+   "global/wind.config"
+  ],
+  "highlightCaretLine": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "highlightCaretWord": [
+   "global/wind.config"
+  ],
+  "highlightFold": [
+   "global/wind.config"
+  ],
+  "highlightPair": [
+   "global/wind.config"
+  ],
+  "highlightSearchResults": [
+   "global/wind.config"
+  ],
+  "hotSpot": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "indentGuideStyle": [
+   "global/wind.config"
+  ],
+  "indentGuideVisible": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "indentSize": [
+   "global/wind.config"
+  ],
+  "inserted": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "isBinary": [
+   "global/wind.actions"
+  ],
+  "isFreeTypeMode": [
+   "global/wind.actions"
+  ],
+  "isHexMode": [
+   "global/wind.actions"
+  ],
+  "isOvertypeEnabled": [
+   "global/wind.actions"
+  ],
+  "isReadOnly": [
+   "global/wind.actions"
+  ],
+  "jumpToNextSnippetStop": [
+   "global/wind.keymaps"
+  ],
+  "jumpToPreviousSnippetStop": [
+   "global/wind.keymaps"
+  ],
+  "keyMode": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "length": [
+   "global/wind.actions"
+  ],
+  "lineColor": [
+   "terminal/configs/triggers.config"
+  ],
+  "lineCount": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "lineEnd": [
+   "global/wind.keymaps"
+  ],
+  "lineFromPosition": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "lineHome": [
+   "global/wind.keymaps"
+  ],
+  "lineSpaceFactor": [
+   "global/wind.config"
+  ],
+  "lineStart": [
+   "global/wind.keymaps"
+  ],
+  "lineStyle": [
+   "terminal/configs/triggers.config"
+  ],
+  "link": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "margins": [
+   "global/wind.config"
+  ],
+  "matchRegex": [
+   "terminal/configs/triggers.config"
+  ],
+  "movePosition": [
+   "global/wind.keymaps"
+  ],
+  "movePositionOutsideChar": [
+   "global/wind.keymaps"
+  ],
+  "multipleCaretEnabled": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "paste": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "pasteText": [
+   "global/wind.actions"
+  ],
+  "pattern": [
+   "terminal/configs/triggers.config"
+  ],
+  "preferThemeFonts": [
+   "global/wind.config"
+  ],
+  "removeRegister": [
+   "global/palettes/goto-line.palette"
+  ],
+  "removed": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "screenLineCapacity": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "scrollLeft": [
+   "global/palettes/goto-line.palette"
+  ],
+  "scrollTop": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "selection": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "selectionAnchorP": [
+   "global/wind.keymaps"
+  ],
+  "selectionCaretP": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "selectionCount": [
+   "global/wind.keymaps"
+  ],
+  "selectionEndP": [
+   "global/wind.keymaps"
+  ],
+  "selectionStartP": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "selectionText": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "setRegister": [
+   "global/palettes/goto-line.palette",
+   "global/wind.keymaps"
+  ],
+  "setSelection": [
+   "global/wind.keymaps"
+  ],
+  "setSelectionType": [
+   "global/wind.keymaps"
+  ],
+  "subString": [
+   "global/wind.keymaps"
+  ],
+  "syncEdit": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "tabSize": [
+   "global/wind.config"
+  ],
+  "toggleFold": [
+   "global/wind.actions"
+  ],
+  "topLine": [
+   "global/wind.keymaps"
+  ],
+  "unfold": [
+   "global/wind.actions"
+  ],
+  "unifyEolOnSave": [
+   "global/wind.config"
+  ],
+  "useTabPosition": [
+   "global/wind.config"
+  ],
+  "useTabStop": [
+   "global/wind.config"
+  ],
+  "virtualSpaceEnabled": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "visibleLineCount": [
+   "global/wind.keymaps"
+  ],
+  "visibleLineFromLine": [
+   "global/wind.keymaps"
+  ],
+  "visibleLineFromPosition": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "visibleLineStart": [
+   "global/wind.keymaps"
+  ],
+  "visitedLink": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "whiteSpace": [
+   "global/themes/dige-black-and-white/scheme.theme",
+   "global/themes/dige-black/scheme.theme",
+   "global/themes/dige-white/scheme.theme"
+  ],
+  "whiteSpaceVisibility": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "wrapColumn": [
+   "global/wind.config"
+  ],
+  "wrapMode": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "wrapSymbolVisible": [
+   "global/wind.actions",
+   "global/wind.config"
+  ],
+  "write": [
+   "global/wind.keymaps"
+  ],
+  "zoomFactor": [
+   "global/wind.config"
+  ]
+ },
+ "transfer": {
+  "canOpenTargetDirectory": [
+   "global/wind.actions"
+  ],
+  "congestionStrategy": [
+   "terminal/configs/session.config"
+  ],
+  "enableAsyncFile": [
+   "terminal/configs/session.config"
+  ],
+  "enableMappedFile": [
+   "terminal/configs/session.config"
+  ],
+  "enableNullFile": [
+   "terminal/configs/session.config"
+  ],
+  "handlers": [
+   "terminal/configs/session.config"
+  ],
+  "isPaused": [
+   "global/wind.actions"
+  ],
+  "maxFileDescriptors": [
+   "terminal/configs/session.config"
+  ],
+  "maxHandlers": [
+   "terminal/configs/session.config"
+  ],
+  "maxLocalChunkSize": [
+   "terminal/configs/session.config"
+  ],
+  "maxRemoteChunkSize": [
+   "terminal/configs/session.config"
+  ],
+  "openTargetDirectory": [
+   "global/wind.actions"
+  ],
+  "pause": [
+   "global/wind.actions"
+  ],
+  "remove": [
+   "global/wind.actions"
+  ],
+  "resume": [
+   "global/wind.actions"
+  ]
+ },
+ "view": {
+  "caretLine": [
+   "terminal/configs/statusbar.config"
+  ],
+  "caretLineOffset": [
+   "terminal/configs/statusbar.config"
+  ],
+  "caretPositionChanged": [
+   "terminal/configs/statusbar.config"
+  ],
+  "charCodeAt": [
+   "global/wind.variables"
+  ],
+  "commandOutput": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "disconnected": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "executeCommand": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "isConnected": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "isLoaded": [
+   "global/wind.actions"
+  ],
+  "keyMode": [
+   "terminal/configs/statusbar.config"
+  ],
+  "keyModeChanged": [
+   "terminal/configs/statusbar.config"
+  ],
+  "lineEnd": [
+   "global/wind.variables"
+  ],
+  "lineFromPosition": [
+   "global/wind.variables"
+  ],
+  "lineStart": [
+   "global/wind.variables"
+  ],
+  "protocolName": [
+   "global/wind.actions"
+  ],
+  "ready": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "scheme": [
+   "terminal/configs/statusbar.config"
+  ],
+  "schemeChanged": [
+   "terminal/configs/statusbar.config"
+  ],
+  "screenSizeChanged": [
+   "terminal/configs/statusbar.config"
+  ],
+  "selectionCaretP": [
+   "global/wind.variables"
+  ],
+  "selectionEndP": [
+   "global/wind.variables"
+  ],
+  "selectionStartP": [
+   "global/wind.variables"
+  ],
+  "subString": [
+   "global/wind.variables"
+  ],
+  "text": [
+   "global/wind.actions"
+  ],
+  "tree": [
+   "global/wind.keymaps"
+  ],
+  "windowColumns": [
+   "terminal/configs/statusbar.config"
+  ],
+  "windowRows": [
+   "terminal/configs/statusbar.config"
+  ],
+  "wordEnd": [
+   "global/wind.variables"
+  ],
+  "wordStart": [
+   "global/wind.variables"
+  ]
+ },
+ "window": {
+  "activeDock": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "activeGroup": [
+   "global/wind.actions"
+  ],
+  "activeKit": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "activeMuxDesktop": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "activeMuxPane": [
+   "global/wind.actions"
+  ],
+  "activeMuxPaneGroup": [
+   "global/wind.actions"
+  ],
+  "activeText": [
+   "global/palettes/calculator.palette",
+   "global/palettes/goto-line.palette",
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "activeView": [
+   "global/wind.actions",
+   "global/wind.variables"
+  ],
+  "altScreen": [
+   "terminal/configs/session.config"
+  ],
+  "alwaysOnTop": [
+   "global/wind.actions"
+  ],
+  "applicationDir": [
+   "global/wind.variables"
+  ],
+  "autoAdjustRowsAndColumns": [
+   "terminal/configs/session.config"
+  ],
+  "autoAdjustTabTitle": [
+   "terminal/configs/session.config"
+  ],
+  "caretStyle": [
+   "terminal/configs/session.config"
+  ],
+  "clearTimer": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "close": [
+   "global/wind.actions"
+  ],
+  "columns": [
+   "terminal/configs/session.config"
+  ],
+  "createMenu": [
+   "terminal/configs/statusbar.config"
+  ],
+  "encodings": [
+   "global/wind.actions"
+  ],
+  "findAction": [
+   "terminal/configs/statusbar.config"
+  ],
+  "focusMode": [
+   "global/wind.actions"
+  ],
+  "fullScreen": [
+   "global/wind.actions"
+  ],
+  "isObjectValid": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet"
+  ],
+  "isScope": [
+   "global/wind.actions",
+   "global/wind.keymaps"
+  ],
+  "lockScreen": [
+   "global/wind.actions",
+   "terminal/configs/statusbar.config"
+  ],
+  "mouseWheelScrollLines": [
+   "terminal/configs/session.config"
+  ],
+  "openCommandPalette": [
+   "global/wind.actions"
+  ],
+  "openFocusModeDialog": [
+   "global/wind.actions"
+  ],
+  "option": [
+   "global/wind.actions"
+  ],
+  "rows": [
+   "terminal/configs/session.config"
+  ],
+  "scrollbackLimit": [
+   "terminal/configs/session.config"
+  ],
+  "setActiveKit": [
+   "global/wind.actions"
+  ],
+  "setInterval": [
+   "terminal/applets/sysmon/linux/sysmon.applet",
+   "terminal/applets/sysmon/macos/sysmon.applet",
+   "terminal/applets/sysmon/windows/sysmon.applet",
+   "terminal/configs/statusbar.config"
+  ],
+  "setOption": [
+   "global/wind.actions"
+  ],
+  "timestampFormat": [
+   "terminal/configs/session.config"
+  ],
+  "timestampLongFormat": [
+   "terminal/configs/session.config"
+  ],
+  "toggleOption": [
+   "global/wind.actions"
+  ],
+  "wordSeparators": [
+   "terminal/configs/session.config"
+  ]
+ }
+}

@@ -1,0 +1,2632 @@
+{
+ "Application.Exit": {
+  "kind": "script",
+  "target": "",
+  "text": "E&xit"
+ },
+ "Application.NewWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "New &Window"
+ },
+ "Application.OpenProfileDialog": {
+  "kind": "script",
+  "target": "",
+  "text": "&Profiles Directory..."
+ },
+ "Application.SetWindowOpacity": {
+  "kind": "script",
+  "target": "",
+  "text": "Custom &Opacity..."
+ },
+ "Application.SetWindowOpaque": {
+  "kind": "script",
+  "target": "",
+  "text": "&Opaque"
+ },
+ "Application.SetWindowTranslucent": {
+  "kind": "script",
+  "target": "",
+  "text": "&Translucent"
+ },
+ "Application.SetWindowTransparent": {
+  "kind": "script",
+  "target": "",
+  "text": "&Transparent"
+ },
+ "Application.ThemeList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let themes = application.themes(); return themes.length ? themes : qsTr('[Theme list is empty]') }"
+ },
+ "Dock.TogglePaneExplorer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Explorer"
+ },
+ "Dock.TogglePaneFiler": {
+  "kind": "script",
+  "target": "",
+  "text": "&Filer"
+ },
+ "Dock.TogglePaneOutline": {
+  "kind": "script",
+  "target": "",
+  "text": "&Outline"
+ },
+ "Dock.TogglePaneOutput": {
+  "kind": "script",
+  "target": "",
+  "text": "&Output"
+ },
+ "Dock.TogglePaneProject": {
+  "kind": "script",
+  "target": "",
+  "text": "&Project"
+ },
+ "Dock.TogglePaneSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Sender"
+ },
+ "Dock.TogglePaneSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Session"
+ },
+ "Dock.TogglePaneShell": {
+  "kind": "script",
+  "target": "",
+  "text": "&Shell"
+ },
+ "Dock.TogglePaneTransfer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Transfer"
+ },
+ "Editor.CopyFileName": {
+  "kind": "action",
+  "target": "",
+  "text": "Copy File &Name"
+ },
+ "Editor.CopyFilePath": {
+  "kind": "action",
+  "target": "",
+  "text": "Copy File &Path"
+ },
+ "Editor.InsertFile": {
+  "kind": "script",
+  "target": "",
+  "text": "&Insert File..."
+ },
+ "Editor.InsertFileName": {
+  "kind": "action",
+  "target": "",
+  "text": "File &Name"
+ },
+ "Editor.InsertFilePath": {
+  "kind": "action",
+  "target": "",
+  "text": "File &Path"
+ },
+ "Editor.InsertLongTime": {
+  "kind": "action",
+  "target": "",
+  "text": "&Long Time/Date"
+ },
+ "Editor.InsertShortTime": {
+  "kind": "action",
+  "target": "",
+  "text": "&Short Time/Date"
+ },
+ "Editor.LoadEncodingList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return window.encodings(true, true) }"
+ },
+ "Editor.NewFile": {
+  "kind": "script",
+  "target": "",
+  "text": "&New File"
+ },
+ "Editor.OpenFile": {
+  "kind": "script",
+  "target": "",
+  "text": "&Open File..."
+ },
+ "Editor.OpenSelection": {
+  "kind": "action",
+  "target": "",
+  "text": "Open S&election"
+ },
+ "Editor.RedoList": {
+  "kind": "action",
+  "target": "",
+  "text": "() => { let redoList = editor.activeView().redoList(); return redoList != null ?  redoList : qsTr('[Redo list is empty]') }"
+ },
+ "Editor.Save": {
+  "kind": "script",
+  "target": "",
+  "text": "&Save"
+ },
+ "Editor.SaveAll": {
+  "kind": "script",
+  "target": "",
+  "text": "Save &All"
+ },
+ "Editor.SaveAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save &As..."
+ },
+ "Editor.SaveCopyAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save &Copy As..."
+ },
+ "Editor.SaveSelectionAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save Se&lection As..."
+ },
+ "Editor.SchemeList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let schemeNames = editor.schemeNames(); return schemeNames.length ? schemeNames : qsTr('[Scheme list is empty]') }"
+ },
+ "Editor.Stash": {
+  "kind": "action",
+  "target": "",
+  "text": "&Stash"
+ },
+ "Editor.UndoList": {
+  "kind": "action",
+  "target": "",
+  "text": "() => { let undoList = editor.activeView().undoList(); return undoList != null ?  undoList : qsTr('[Undo list is empty]') }"
+ },
+ "FilerPane.AutoSyncTerminalFolder": {
+  "kind": "script",
+  "target": "",
+  "text": "&Auto Sync Terminal Folder"
+ },
+ "FilerPane.Cdup": {
+  "kind": "script",
+  "target": "",
+  "text": "&Cdup"
+ },
+ "FilerPane.CopyDirectoryName": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &Directory Name"
+ },
+ "FilerPane.CopyDirectoryNameToTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &Directory Name To Terminal"
+ },
+ "FilerPane.CopyDirectoryPath": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &Directory Path"
+ },
+ "FilerPane.CopyDirectoryPathToTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &Directory Path To Terminal"
+ },
+ "FilerPane.CopyFrom": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &From..."
+ },
+ "FilerPane.CopySelectedNames": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy Names"
+ },
+ "FilerPane.CopySelectedNamesToTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy Names To Terminal"
+ },
+ "FilerPane.CopySelectedPaths": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy Paths"
+ },
+ "FilerPane.CopySelectedPathsToTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy Paths To Terminal"
+ },
+ "FilerPane.CopyTo": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy To..."
+ },
+ "FilerPane.Download": {
+  "kind": "script",
+  "target": "",
+  "text": "&Download..."
+ },
+ "FilerPane.GoBackward": {
+  "kind": "script",
+  "target": "",
+  "text": "Go &Backward"
+ },
+ "FilerPane.GoForward": {
+  "kind": "script",
+  "target": "",
+  "text": "Go &Forward"
+ },
+ "FilerPane.GotoAddressBar": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Address Bar"
+ },
+ "FilerPane.MakeDirectory": {
+  "kind": "script",
+  "target": "",
+  "text": "New &Directory..."
+ },
+ "FilerPane.MakeFile": {
+  "kind": "script",
+  "target": "",
+  "text": "New &File..."
+ },
+ "FilerPane.MakeLink": {
+  "kind": "script",
+  "target": "",
+  "text": "New &Link..."
+ },
+ "FilerPane.More": {
+  "kind": "action",
+  "target": "",
+  "text": "&More"
+ },
+ "FilerPane.MoveTo": {
+  "kind": "script",
+  "target": "",
+  "text": "&Move To..."
+ },
+ "FilerPane.NewDirectory": {
+  "kind": "script",
+  "target": "",
+  "text": "New &Directory..."
+ },
+ "FilerPane.NewFile": {
+  "kind": "script",
+  "target": "",
+  "text": "New &File..."
+ },
+ "FilerPane.NewLink": {
+  "kind": "script",
+  "target": "",
+  "text": "New &Link..."
+ },
+ "FilerPane.Open": {
+  "kind": "script",
+  "target": "",
+  "text": "&Open"
+ },
+ "FilerPane.OpenWithDefaultEditor": {
+  "kind": "script",
+  "target": "",
+  "text": "Open With Default &Editor"
+ },
+ "FilerPane.Property": {
+  "kind": "script",
+  "target": "",
+  "text": "&Property..."
+ },
+ "FilerPane.RecentPaths": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let filer = window.activeKit.pane('FilerPane'); let paths = filer ? filer.recentPaths() : []; return paths.length ? paths : qsTr('[Empty]') }"
+ },
+ "FilerPane.Refresh": {
+  "kind": "script",
+  "target": "",
+  "text": "Re&fresh"
+ },
+ "FilerPane.Remove": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remove"
+ },
+ "FilerPane.Rename": {
+  "kind": "script",
+  "target": "",
+  "text": "Re&name..."
+ },
+ "FilerPane.SetDefaultEditor": {
+  "kind": "script",
+  "target": "",
+  "text": "&Set Default Editor..."
+ },
+ "FilerPane.SyncTerminalFolder": {
+  "kind": "script",
+  "target": "",
+  "text": "&Sync Terminal Folder"
+ },
+ "FilerPane.ToggleHiddenItems": {
+  "kind": "script",
+  "target": "",
+  "text": "Show &Hidden Items"
+ },
+ "FilerPane.Upload": {
+  "kind": "script",
+  "target": "",
+  "text": "&Upload To Current Folder..."
+ },
+ "Help.About": {
+  "kind": "action",
+  "target": "",
+  "text": "&About WindTerm 2.7.0..."
+ },
+ "Help.Help": {
+  "kind": "action",
+  "target": "",
+  "text": "&Help"
+ },
+ "Mux.KillPane": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxPaneNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxPaneNames : [];\n      return muxPaneNames.length ? muxPaneNames : qsTr('[Pane list is empty]');\n    }"
+ },
+ "Mux.KillWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxWindowNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxWindowNames : [];\n      return muxWindowNames.length ? muxWindowNames : qsTr('[Window list is empty]');\n    }"
+ },
+ "Mux.MovePaneToNewWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "&Move Pane To New Window"
+ },
+ "Mux.NewWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "&New Window"
+ },
+ "Mux.RenamePane": {
+  "kind": "script",
+  "target": "",
+  "text": "Rename &Pane"
+ },
+ "Mux.RenameWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "Rename &Window"
+ },
+ "Mux.ResizePaneDown": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return Array.from({ length: 99 }, (_, i) => i + 1); }"
+ },
+ "Mux.ResizePaneLeft": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return Array.from({ length: 99 }, (_, i) => i + 1); }"
+ },
+ "Mux.ResizePaneRight": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return Array.from({ length: 99 }, (_, i) => i + 1); }"
+ },
+ "Mux.ResizePaneUp": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return Array.from({ length: 99 }, (_, i) => i + 1); }"
+ },
+ "Mux.SelectPane": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxPaneNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxPaneNames : [];\n      return muxPaneNames.length ? muxPaneNames : qsTr('[Pane list is empty]');\n    }"
+ },
+ "Mux.SelectPaneAbove": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Pane &Above"
+ },
+ "Mux.SelectPaneBelow": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Pane &Below"
+ },
+ "Mux.SelectPaneLeft": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Pane &Left"
+ },
+ "Mux.SelectPaneRight": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Pane &Right"
+ },
+ "Mux.SelectWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxWindowNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxWindowNames : [];\n      return muxWindowNames.length ? muxWindowNames : qsTr('[Window list is empty]');\n    }"
+ },
+ "Mux.SelectWindowNext": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Window &Next"
+ },
+ "Mux.SelectWindowPrevious": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Window &Previous"
+ },
+ "Mux.SplitPaneDown": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Pane &Down"
+ },
+ "Mux.SplitPaneLeft": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Pane &Left"
+ },
+ "Mux.SplitPaneRight": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Pane &Right"
+ },
+ "Mux.SplitPaneUp": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Pane &Up"
+ },
+ "Mux.SwapPane": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxPaneNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxPaneNames : [];\n      return muxPaneNames.length ? muxPaneNames : qsTr('[Pane list is empty]');\n    }"
+ },
+ "Mux.SwapPaneDown": {
+  "kind": "script",
+  "target": "",
+  "text": "Swap Pane &Down"
+ },
+ "Mux.SwapPaneLeft": {
+  "kind": "script",
+  "target": "",
+  "text": "Swap Pane &Left"
+ },
+ "Mux.SwapPaneRight": {
+  "kind": "script",
+  "target": "",
+  "text": "Swap Pane &Right"
+ },
+ "Mux.SwapPaneUp": {
+  "kind": "script",
+  "target": "",
+  "text": "Swap Pane &Up"
+ },
+ "Mux.SwapWindow": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let muxWindowNames = window.activeMuxDesktop ? window.activeMuxDesktop.muxWindowNames : [];\n      return muxWindowNames.length ? muxWindowNames : qsTr('[Window list is empty]');\n    }"
+ },
+ "Mux.TogglePaneZoom": {
+  "kind": "script",
+  "target": "",
+  "text": "Toggle Pane &Zoom"
+ },
+ "OutlinePane.Copy": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy"
+ },
+ "OutlinePane.CopyOutput": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy Output"
+ },
+ "OutlinePane.CopyToTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy To &Terminal"
+ },
+ "OutlinePane.Execute": {
+  "kind": "script",
+  "target": "",
+  "text": "&Execute"
+ },
+ "OutlinePane.GotoSymbol": {
+  "kind": "script",
+  "target": "",
+  "text": "&Goto Symbol"
+ },
+ "OutlinePane.More": {
+  "kind": "action",
+  "target": "",
+  "text": "&More"
+ },
+ "OutlinePane.PreviewSymbol": {
+  "kind": "script",
+  "target": "",
+  "text": "&Preview Symbol"
+ },
+ "OutlinePane.RepeatedlyExecute": {
+  "kind": "script",
+  "target": "",
+  "text": "&Repeatedly Execute"
+ },
+ "OutlinePane.ToggleSymbolPreview": {
+  "kind": "script",
+  "target": "",
+  "text": "Enable &Symbol Preview"
+ },
+ "OutlinePane.TrackTextSelection": {
+  "kind": "action",
+  "target": "",
+  "text": "Track &Text Selection In Tree"
+ },
+ "OutlinePane.TrackTreeSelection": {
+  "kind": "action",
+  "target": "",
+  "text": "Track &Tree Selection In Text"
+ },
+ "OutputPane.ClearText": {
+  "kind": "script",
+  "target": "",
+  "text": "&Clear"
+ },
+ "OutputPane.CurrentTool": {
+  "kind": "action",
+  "target": "",
+  "text": ""
+ },
+ "OutputPane.LocateMessage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Locate Message"
+ },
+ "OutputPane.LocateNextMessage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Message"
+ },
+ "OutputPane.LocatePreviousMessage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Message"
+ },
+ "OutputPane.StopTool": {
+  "kind": "script",
+  "target": "",
+  "text": "&Stop"
+ },
+ "OutputPane.ToggleTabbar": {
+  "kind": "script",
+  "target": "",
+  "text": "Show Tabs"
+ },
+ "OutputPane.ToolList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let output = window.activeKit.pane('OutputPane'); let tools = output ? output.tools() : []; return tools.length ? tools : qsTr('[Empty]') }"
+ },
+ "SenderPane.AddSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Add Sender"
+ },
+ "SenderPane.ClearSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Clear Sender"
+ },
+ "SenderPane.RemoveSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remove Sender"
+ },
+ "SenderPane.StartSender": {
+  "kind": "script",
+  "target": "",
+  "text": "Send"
+ },
+ "SenderPane.StopSender": {
+  "kind": "script",
+  "target": "",
+  "text": "Stop"
+ },
+ "SessionPane.Duplicate": {
+  "kind": "script",
+  "target": "",
+  "text": "&Duplicate"
+ },
+ "SessionPane.ImportOpensshSessions": {
+  "kind": "script",
+  "target": "",
+  "text": "&Openssh sessions"
+ },
+ "SessionPane.ImportPuttySessions": {
+  "kind": "script",
+  "target": "",
+  "text": "&Putty sessions"
+ },
+ "SessionPane.ImportShellSessions": {
+  "kind": "script",
+  "target": "",
+  "text": "&Shell sessions"
+ },
+ "SessionPane.MoveTo": {
+  "kind": "script",
+  "target": "",
+  "text": "&Move To..."
+ },
+ "SessionPane.NewSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&New Session"
+ },
+ "SessionPane.Open": {
+  "kind": "script",
+  "target": "",
+  "text": "&Open"
+ },
+ "SessionPane.Property": {
+  "kind": "script",
+  "target": "",
+  "text": "&Property"
+ },
+ "SessionPane.Remove": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remove"
+ },
+ "Terminal.CancelModem": {
+  "kind": "script",
+  "target": "",
+  "text": "&Cancel"
+ },
+ "Terminal.ClearScreen": {
+  "kind": "script",
+  "target": "",
+  "text": "Clear &Screen"
+ },
+ "Terminal.ClearScreenAndScrollback": {
+  "kind": "script",
+  "target": "",
+  "text": "Clear &All"
+ },
+ "Terminal.ClearScrollback": {
+  "kind": "script",
+  "target": "",
+  "text": "Clear Scroll&back"
+ },
+ "Terminal.CompleteHistory": {
+  "kind": "script",
+  "target": "",
+  "text": "Complete &History"
+ },
+ "Terminal.CopyCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy &Command"
+ },
+ "Terminal.CopySessionName": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy Session &Name"
+ },
+ "Terminal.CopySessionUrl": {
+  "kind": "script",
+  "target": "",
+  "text": "Copy Session &Url"
+ },
+ "Terminal.Cut": {
+  "kind": "script",
+  "target": "",
+  "text": "C&ut"
+ },
+ "Terminal.DisconnectSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Disconnect Session"
+ },
+ "Terminal.DuplicateSSHChannel": {
+  "kind": "script",
+  "target": "",
+  "text": "&Duplicate SSH Channel"
+ },
+ "Terminal.DuplicateSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Duplicate Session"
+ },
+ "Terminal.JoinSyncChannelA": {
+  "kind": "script",
+  "target": "",
+  "text": "Join Channel &A"
+ },
+ "Terminal.JoinSyncChannelB": {
+  "kind": "script",
+  "target": "",
+  "text": "Join Channel &B"
+ },
+ "Terminal.JoinSyncChannelC": {
+  "kind": "script",
+  "target": "",
+  "text": "Join Channel &C"
+ },
+ "Terminal.JoinSyncChannelD": {
+  "kind": "script",
+  "target": "",
+  "text": "Join Channel &D"
+ },
+ "Terminal.LeaveSyncChannels": {
+  "kind": "script",
+  "target": "",
+  "text": "&Leave All Channels"
+ },
+ "Terminal.ManageOneKeys": {
+  "kind": "script",
+  "target": "",
+  "text": "&OneKeys..."
+ },
+ "Terminal.ManageSessionTriggers": {
+  "kind": "script",
+  "target": "",
+  "text": "Session &Triggers..."
+ },
+ "Terminal.ManageTriggers": {
+  "kind": "script",
+  "target": "",
+  "text": "T&riggers..."
+ },
+ "Terminal.ManageTunnels": {
+  "kind": "script",
+  "target": "",
+  "text": "T&unnels..."
+ },
+ "Terminal.MoveToNextCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Next Command"
+ },
+ "Terminal.MoveToPreviousCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Previous Command"
+ },
+ "Terminal.NewSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&New Session"
+ },
+ "Terminal.OpenDefaultSessionSettings": {
+  "kind": "script",
+  "target": "",
+  "text": "&Default Session Settings..."
+ },
+ "Terminal.OpenLogFile": {
+  "kind": "script",
+  "target": "",
+  "text": "Open &Log File"
+ },
+ "Terminal.OpenLogFolder": {
+  "kind": "script",
+  "target": "",
+  "text": "Open Log &Folder"
+ },
+ "Terminal.OpenLogSettings": {
+  "kind": "script",
+  "target": "",
+  "text": "&Settings..."
+ },
+ "Terminal.OpenSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Open Session..."
+ },
+ "Terminal.OpenSessionSettings": {
+  "kind": "script",
+  "target": "",
+  "text": "Session &Settings..."
+ },
+ "Terminal.PasteSelectedText": {
+  "kind": "script",
+  "target": "",
+  "text": "Paste &Selected Text"
+ },
+ "Terminal.PauseLogger": {
+  "kind": "script",
+  "target": "",
+  "text": "&Pause"
+ },
+ "Terminal.ReceiveXModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Receive &XModem..."
+ },
+ "Terminal.ReceiveYModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Receive &YModem..."
+ },
+ "Terminal.ReceiveZModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Receive &ZModem..."
+ },
+ "Terminal.ReconnectSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Reconnect Session"
+ },
+ "Terminal.ResetCharacterSet": {
+  "kind": "script",
+  "target": "",
+  "text": "Reset &Character Set"
+ },
+ "Terminal.ResetHard": {
+  "kind": "script",
+  "target": "",
+  "text": "&Hard Reset"
+ },
+ "Terminal.ResetSoft": {
+  "kind": "script",
+  "target": "",
+  "text": "&Soft Reset"
+ },
+ "Terminal.ResumeLogger": {
+  "kind": "script",
+  "target": "",
+  "text": "&Resume"
+ },
+ "Terminal.Save": {
+  "kind": "script",
+  "target": "",
+  "text": "&Save Session"
+ },
+ "Terminal.SaveSelectionAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save Se&lection As..."
+ },
+ "Terminal.SchemeList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let schemeNames = terminal.schemeNames(); return schemeNames.length ? schemeNames : qsTr('[Scheme list is empty]') }"
+ },
+ "Terminal.SelectAll": {
+  "kind": "script",
+  "target": "",
+  "text": "Select &All"
+ },
+ "Terminal.SelectCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "Select &Command"
+ },
+ "Terminal.SelectFold": {
+  "kind": "script",
+  "target": "",
+  "text": "Select &Fold"
+ },
+ "Terminal.SendXModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Send &XModem..."
+ },
+ "Terminal.SendYModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Send &YModem..."
+ },
+ "Terminal.SendZModem": {
+  "kind": "script",
+  "target": "",
+  "text": "Send &ZModem..."
+ },
+ "Terminal.StartLogger": {
+  "kind": "script",
+  "target": "",
+  "text": "&Start..."
+ },
+ "Terminal.StopLogger": {
+  "kind": "script",
+  "target": "",
+  "text": "S&top"
+ },
+ "Terminal.SyncInput": {
+  "kind": "script",
+  "target": "",
+  "text": "&Sync Input..."
+ },
+ "Text.ActivateNextSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "Activate &Next Selection"
+ },
+ "Text.ActivatePreviousSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "Activate &Previous Selection"
+ },
+ "Text.AdvancedSort": {
+  "kind": "action",
+  "target": "",
+  "text": "Advanced Sort..."
+ },
+ "Text.AutoCloseTag": {
+  "kind": "action",
+  "target": "",
+  "text": "Auto Close &HTML/XML Tags"
+ },
+ "Text.CancelSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Cancel Selection"
+ },
+ "Text.Comment": {
+  "kind": "script",
+  "target": "",
+  "text": "&Comment Selection"
+ },
+ "Text.CommentBlock": {
+  "kind": "action",
+  "target": "",
+  "text": "Comment Selection (&Block Mode)"
+ },
+ "Text.CommentLine": {
+  "kind": "action",
+  "target": "",
+  "text": "Comment Selection (&Line Mode)"
+ },
+ "Text.CompleteWord": {
+  "kind": "action",
+  "target": "",
+  "text": "Complete &Word"
+ },
+ "Text.ConvertAnsiToOem": {
+  "kind": "action",
+  "target": "",
+  "text": "&ANSI to OEM"
+ },
+ "Text.ConvertOemToAnsi": {
+  "kind": "action",
+  "target": "",
+  "text": "&OEM to ANSI"
+ },
+ "Text.ConvertSpaceToTab": {
+  "kind": "script",
+  "target": "",
+  "text": "&Spaces to Tabs"
+ },
+ "Text.ConvertTabToSpace": {
+  "kind": "script",
+  "target": "",
+  "text": "&Tabs to Spaces"
+ },
+ "Text.Copy": {
+  "kind": "script",
+  "target": "",
+  "text": "&Copy"
+ },
+ "Text.Cut": {
+  "kind": "script",
+  "target": "",
+  "text": "Cu&t"
+ },
+ "Text.DecreaseLineIndent": {
+  "kind": "script",
+  "target": "",
+  "text": "&Decrease Line Indent"
+ },
+ "Text.DeleteBack": {
+  "kind": "script",
+  "target": "",
+  "text": "&Backspace"
+ },
+ "Text.DeleteChar": {
+  "kind": "script",
+  "target": "",
+  "text": "&Delete"
+ },
+ "Text.DeleteLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Whole &Line"
+ },
+ "Text.DeleteLineToEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "To Line &End"
+ },
+ "Text.DeleteLineToStart": {
+  "kind": "script",
+  "target": "",
+  "text": "To Line &Start"
+ },
+ "Text.DeleteWord": {
+  "kind": "script",
+  "target": "",
+  "text": "Whole &Word"
+ },
+ "Text.DeleteWordToEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "To Word &End"
+ },
+ "Text.DeleteWordToStart": {
+  "kind": "script",
+  "target": "",
+  "text": "To Word &Start"
+ },
+ "Text.DropSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Drop Selection"
+ },
+ "Text.Duplicate": {
+  "kind": "script",
+  "target": "",
+  "text": "D&uplicate"
+ },
+ "Text.ExchangeCaretAnchor": {
+  "kind": "script",
+  "target": "",
+  "text": "E&xchange Caret And Anchor"
+ },
+ "Text.ExpandSnippet": {
+  "kind": "script",
+  "target": "",
+  "text": "E&xpand Snippet"
+ },
+ "Text.Find": {
+  "kind": "script",
+  "target": "",
+  "text": "&Find..."
+ },
+ "Text.FindInFiles": {
+  "kind": "script",
+  "target": "",
+  "text": "F&ind in Files..."
+ },
+ "Text.FindNext": {
+  "kind": "script",
+  "target": "",
+  "text": "Find &Next"
+ },
+ "Text.FindNextSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "Find Ne&xt Selection"
+ },
+ "Text.FindPrevious": {
+  "kind": "script",
+  "target": "",
+  "text": "Find &Previous"
+ },
+ "Text.FindPreviousSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "Find Pre&vious Selection"
+ },
+ "Text.Fold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Fold"
+ },
+ "Text.FoldAll": {
+  "kind": "script",
+  "target": "",
+  "text": "Fold &All"
+ },
+ "Text.FoldCategory": {
+  "kind": "action",
+  "target": "",
+  "text": "Fold &Category"
+ },
+ "Text.FoldInside": {
+  "kind": "script",
+  "target": "",
+  "text": "Fold &Inside"
+ },
+ "Text.FormatSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Format Selection"
+ },
+ "Text.HexBaseBinary": {
+  "kind": "script",
+  "target": "",
+  "text": "&2"
+ },
+ "Text.HexBaseDecimal": {
+  "kind": "script",
+  "target": "",
+  "text": "&10"
+ },
+ "Text.HexBaseHexadecimal": {
+  "kind": "script",
+  "target": "",
+  "text": "1&6"
+ },
+ "Text.HexBaseOctal": {
+  "kind": "script",
+  "target": "",
+  "text": "&8"
+ },
+ "Text.HexBaseSeptenary": {
+  "kind": "script",
+  "target": "",
+  "text": "&7"
+ },
+ "Text.HexGroupChar": {
+  "kind": "script",
+  "target": "",
+  "text": "&1 Char"
+ },
+ "Text.HexGroupDoubleWord": {
+  "kind": "script",
+  "target": "",
+  "text": "&4 Chars"
+ },
+ "Text.HexGroupQuadWord": {
+  "kind": "script",
+  "target": "",
+  "text": "&8 Chars"
+ },
+ "Text.HexGroupWord": {
+  "kind": "script",
+  "target": "",
+  "text": "&2 Chars"
+ },
+ "Text.HexShow16Columns": {
+  "kind": "script",
+  "target": "",
+  "text": "&16 Columns"
+ },
+ "Text.HexShow24Columns": {
+  "kind": "script",
+  "target": "",
+  "text": "&24 Columns"
+ },
+ "Text.HexShow32Columns": {
+  "kind": "script",
+  "target": "",
+  "text": "&32 Columns"
+ },
+ "Text.HexShow8Columns": {
+  "kind": "script",
+  "target": "",
+  "text": "&8 Columns"
+ },
+ "Text.HideWhiteSpace": {
+  "kind": "script",
+  "target": "",
+  "text": "&Hide All"
+ },
+ "Text.HighlightMatchingPair": {
+  "kind": "action",
+  "target": "",
+  "text": "Highlight Matching &Pair"
+ },
+ "Text.HighlightText": {
+  "kind": "script",
+  "target": "",
+  "text": "&Highlight Text..."
+ },
+ "Text.IncreaseLineIndent": {
+  "kind": "script",
+  "target": "",
+  "text": "&Increase Line Indent"
+ },
+ "Text.InsertLines": {
+  "kind": "action",
+  "target": "",
+  "text": "&Insert Lines"
+ },
+ "Text.InvertSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Invert Selection"
+ },
+ "Text.JoinLines": {
+  "kind": "action",
+  "target": "",
+  "text": "&Join Lines"
+ },
+ "Text.LockSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Lock Selection"
+ },
+ "Text.MakeInverseCase": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Inverse Case"
+ },
+ "Text.MakeLowerCase": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Lower Case"
+ },
+ "Text.MakeTitleCase": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Title Case"
+ },
+ "Text.MakeUpperCase": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Upper Case"
+ },
+ "Text.ModifyLines": {
+  "kind": "action",
+  "target": "",
+  "text": "&Modify Lines..."
+ },
+ "Text.MoveToDocumentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "&End Of Document"
+ },
+ "Text.MoveToDocumentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "&Start Of Document"
+ },
+ "Text.MoveToLineEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "&End Of Line"
+ },
+ "Text.MoveToLineHome": {
+  "kind": "script",
+  "target": "",
+  "text": "&Home Of Line"
+ },
+ "Text.MoveToLineStart": {
+  "kind": "script",
+  "target": "",
+  "text": "&Start Of Line"
+ },
+ "Text.MoveToNextChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Char &Right"
+ },
+ "Text.MoveToNextFold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Fold"
+ },
+ "Text.MoveToNextIndentation": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Indentation"
+ },
+ "Text.MoveToNextLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Line &Down"
+ },
+ "Text.MoveToNextPage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Page"
+ },
+ "Text.MoveToNextPair": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Pair"
+ },
+ "Text.MoveToNextParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Paragraph"
+ },
+ "Text.MoveToNextScope": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Scope"
+ },
+ "Text.MoveToNextSegmentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Segment &End"
+ },
+ "Text.MoveToNextSegmentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Segment &Start"
+ },
+ "Text.MoveToNextStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Next Stuttered Page"
+ },
+ "Text.MoveToNextWordEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Word &End"
+ },
+ "Text.MoveToNextWordPart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Word &Part"
+ },
+ "Text.MoveToNextWordStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Word"
+ },
+ "Text.MoveToPairEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "&End Of Pair"
+ },
+ "Text.MoveToPairStart": {
+  "kind": "script",
+  "target": "",
+  "text": "&Start Of Pair"
+ },
+ "Text.MoveToPreviousChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Char &Left"
+ },
+ "Text.MoveToPreviousFold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Fold"
+ },
+ "Text.MoveToPreviousIndentation": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Indentation"
+ },
+ "Text.MoveToPreviousLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Line &Up"
+ },
+ "Text.MoveToPreviousPage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Page"
+ },
+ "Text.MoveToPreviousPair": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Pair"
+ },
+ "Text.MoveToPreviousParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Paragraph"
+ },
+ "Text.MoveToPreviousScope": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Scope"
+ },
+ "Text.MoveToPreviousSegmentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Segment &End"
+ },
+ "Text.MoveToPreviousSegmentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Segment &Start"
+ },
+ "Text.MoveToPreviousStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "&Previous Stuttered Page"
+ },
+ "Text.MoveToPreviousWordEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Word &End"
+ },
+ "Text.MoveToPreviousWordPart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Word &Part"
+ },
+ "Text.MoveToPreviousWordStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Word"
+ },
+ "Text.NewLine": {
+  "kind": "script",
+  "target": "",
+  "text": "&New Line"
+ },
+ "Text.Paste": {
+  "kind": "script",
+  "target": "",
+  "text": "&Paste"
+ },
+ "Text.Redo": {
+  "kind": "script",
+  "target": "",
+  "text": "&Redo"
+ },
+ "Text.RemoveBlankLines": {
+  "kind": "action",
+  "target": "",
+  "text": "Remove &Blank Lines"
+ },
+ "Text.RemoveDuplicateLines": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remove Duplicate Lines"
+ },
+ "Text.Replace": {
+  "kind": "script",
+  "target": "",
+  "text": "&Replace..."
+ },
+ "Text.ReplaceInFiles": {
+  "kind": "script",
+  "target": "",
+  "text": "R&eplace in Files..."
+ },
+ "Text.ResetZoom": {
+  "kind": "script",
+  "target": "",
+  "text": "&Reset Zoom"
+ },
+ "Text.ReverseLines": {
+  "kind": "script",
+  "target": "",
+  "text": "Sort Lines In &Reverse Order"
+ },
+ "Text.Save": {
+  "kind": "script",
+  "target": "",
+  "text": "&Save"
+ },
+ "Text.SaveAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save &As..."
+ },
+ "Text.SaveCopyAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save &Copy As..."
+ },
+ "Text.SaveSelectionAs": {
+  "kind": "script",
+  "target": "",
+  "text": "Save Se&lection As..."
+ },
+ "Text.ScrollLineDown": {
+  "kind": "script",
+  "target": "",
+  "text": "Scroll Line &Down"
+ },
+ "Text.ScrollLineUp": {
+  "kind": "script",
+  "target": "",
+  "text": "Scroll Line &Up"
+ },
+ "Text.SearchOnline": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let searchEngines = application.searchEngines(); return searchEngines.length ? searchEngines : qsTr('[No search engine]') }"
+ },
+ "Text.SelectAll": {
+  "kind": "script",
+  "target": "",
+  "text": "&All"
+ },
+ "Text.SelectColumnToLineEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "&End Of Line"
+ },
+ "Text.SelectColumnToLineHome": {
+  "kind": "script",
+  "target": "",
+  "text": "&Home Of Line"
+ },
+ "Text.SelectColumnToLineStart": {
+  "kind": "script",
+  "target": "",
+  "text": "&Start Of Line"
+ },
+ "Text.SelectColumnToNextChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Char"
+ },
+ "Text.SelectColumnToNextLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Line"
+ },
+ "Text.SelectColumnToNextPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Page"
+ },
+ "Text.SelectColumnToNextParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Paragraph"
+ },
+ "Text.SelectColumnToNextStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Page"
+ },
+ "Text.SelectColumnToPreviousChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Char"
+ },
+ "Text.SelectColumnToPreviousLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Line"
+ },
+ "Text.SelectColumnToPreviousPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Page"
+ },
+ "Text.SelectColumnToPreviousParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Paragraph"
+ },
+ "Text.SelectColumnToPreviousStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Page"
+ },
+ "Text.SelectFold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Fold"
+ },
+ "Text.SelectIndentation": {
+  "kind": "script",
+  "target": "",
+  "text": "&Indentation"
+ },
+ "Text.SelectLine": {
+  "kind": "script",
+  "target": "",
+  "text": "&Line"
+ },
+ "Text.SelectNextSnippetStop": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Snippet &Forward"
+ },
+ "Text.SelectPair": {
+  "kind": "script",
+  "target": "",
+  "text": "&Pair"
+ },
+ "Text.SelectParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "&Paragraph"
+ },
+ "Text.SelectPreviousSnippetStop": {
+  "kind": "script",
+  "target": "",
+  "text": "Select Snippet &Backward"
+ },
+ "Text.SelectScope": {
+  "kind": "script",
+  "target": "",
+  "text": "&Scope"
+ },
+ "Text.SelectToDocumentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "End Of &Document"
+ },
+ "Text.SelectToDocumentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Start Of &Document"
+ },
+ "Text.SelectToLineEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "End Of &Line"
+ },
+ "Text.SelectToLineHome": {
+  "kind": "script",
+  "target": "",
+  "text": "Home Of &Line"
+ },
+ "Text.SelectToLineStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Start Of &Line"
+ },
+ "Text.SelectToNextChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Char"
+ },
+ "Text.SelectToNextFold": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Fold"
+ },
+ "Text.SelectToNextIndentation": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Indentation"
+ },
+ "Text.SelectToNextLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Line"
+ },
+ "Text.SelectToNextPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Page"
+ },
+ "Text.SelectToNextPair": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Pair"
+ },
+ "Text.SelectToNextParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Paragraph"
+ },
+ "Text.SelectToNextScope": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Scope"
+ },
+ "Text.SelectToNextSegmentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Segment &End"
+ },
+ "Text.SelectToNextSegmentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Segment &Start"
+ },
+ "Text.SelectToNextStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Stuttered Page"
+ },
+ "Text.SelectToNextWordEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Word &End"
+ },
+ "Text.SelectToNextWordPart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next Word &Part"
+ },
+ "Text.SelectToNextWordStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Word"
+ },
+ "Text.SelectToPairEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "End Of &Pair"
+ },
+ "Text.SelectToPairStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Start Of &Pair"
+ },
+ "Text.SelectToPreviousChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Char"
+ },
+ "Text.SelectToPreviousFold": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Fold"
+ },
+ "Text.SelectToPreviousIndentation": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Indentation"
+ },
+ "Text.SelectToPreviousLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Line"
+ },
+ "Text.SelectToPreviousPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Page"
+ },
+ "Text.SelectToPreviousPair": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Pair"
+ },
+ "Text.SelectToPreviousParagraph": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Paragraph"
+ },
+ "Text.SelectToPreviousScope": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Scope"
+ },
+ "Text.SelectToPreviousSegmentEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Segment &End"
+ },
+ "Text.SelectToPreviousSegmentStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Segment &Start"
+ },
+ "Text.SelectToPreviousStutteredPage": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Stuttered Page"
+ },
+ "Text.SelectToPreviousWordEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Word &End"
+ },
+ "Text.SelectToPreviousWordPart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous Word &Part"
+ },
+ "Text.SelectToPreviousWordStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Word"
+ },
+ "Text.SelectWord": {
+  "kind": "script",
+  "target": "",
+  "text": "&Word"
+ },
+ "Text.ShowWhiteSpaceAll": {
+  "kind": "script",
+  "target": "",
+  "text": "Show &All"
+ },
+ "Text.ShowWhiteSpaceInLineEnd": {
+  "kind": "script",
+  "target": "",
+  "text": "Show In &Line End"
+ },
+ "Text.ShowWhiteSpaceInLineStart": {
+  "kind": "script",
+  "target": "",
+  "text": "Show In &Line Start"
+ },
+ "Text.ShowWhiteSpaceInSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "Show In &Selection"
+ },
+ "Text.ShuffleLines": {
+  "kind": "script",
+  "target": "",
+  "text": "Sort Lines In &Random Order"
+ },
+ "Text.SortLinesCaseInsensitive": {
+  "kind": "script",
+  "target": "",
+  "text": "Sort Lines Case &Insensitive"
+ },
+ "Text.SortLinesCaseSensitive": {
+  "kind": "script",
+  "target": "",
+  "text": "Sort Lines Case &Sensitive"
+ },
+ "Text.SplitLines": {
+  "kind": "action",
+  "target": "",
+  "text": "&Split Lines"
+ },
+ "Text.SplitSelection": {
+  "kind": "script",
+  "target": "",
+  "text": "&Split Selection"
+ },
+ "Text.SwitchStreamColumn": {
+  "kind": "script",
+  "target": "",
+  "text": "&Switch Stream And Column"
+ },
+ "Text.Tabify": {
+  "kind": "script",
+  "target": "",
+  "text": "&Tabify Selected Lines"
+ },
+ "Text.ToggleCaretLineHighlight": {
+  "kind": "script",
+  "target": "",
+  "text": "Highlight Caret &Line"
+ },
+ "Text.ToggleColumnEdit": {
+  "kind": "action",
+  "target": "",
+  "text": "&Column Edit"
+ },
+ "Text.ToggleColumnMarker": {
+  "kind": "script",
+  "target": "",
+  "text": "&Column Marker"
+ },
+ "Text.ToggleFold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Toggle Fold"
+ },
+ "Text.ToggleHexEdit": {
+  "kind": "script",
+  "target": "",
+  "text": "&Hex Edit"
+ },
+ "Text.ToggleIndentGuide": {
+  "kind": "script",
+  "target": "",
+  "text": "&Indent Guides"
+ },
+ "Text.ToggleLineEnding": {
+  "kind": "script",
+  "target": "",
+  "text": "Line &Endings"
+ },
+ "Text.ToggleMarginBlank": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Blank"
+ },
+ "Text.ToggleMarginFold": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Fold"
+ },
+ "Text.ToggleMarginNumber": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Number"
+ },
+ "Text.ToggleMarginSymbol": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Symbol"
+ },
+ "Text.ToggleMarginText": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Text"
+ },
+ "Text.ToggleMarginTimestamp": {
+  "kind": "script",
+  "target": "",
+  "text": "Margin &Timestamp"
+ },
+ "Text.ToggleMultipleCaret": {
+  "kind": "script",
+  "target": "",
+  "text": "&Multiple Caret"
+ },
+ "Text.ToggleOvertype": {
+  "kind": "script",
+  "target": "",
+  "text": "&Overtype"
+ },
+ "Text.ToggleReadOnly": {
+  "kind": "action",
+  "target": "",
+  "text": "&Read Only"
+ },
+ "Text.ToggleSyncEdit": {
+  "kind": "action",
+  "target": "",
+  "text": "&Sync Edit"
+ },
+ "Text.ToggleVirtualSpace": {
+  "kind": "script",
+  "target": "",
+  "text": "&Virtual Space"
+ },
+ "Text.ToggleWordWrap": {
+  "kind": "script",
+  "target": "",
+  "text": "&Word Wrap"
+ },
+ "Text.ToggleWrapSymbol": {
+  "kind": "script",
+  "target": "",
+  "text": "&Wrap Symbols"
+ },
+ "Text.TransposeNextChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Char"
+ },
+ "Text.TransposeNextLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Line"
+ },
+ "Text.TransposeNextWord": {
+  "kind": "script",
+  "target": "",
+  "text": "Next &Word"
+ },
+ "Text.TransposePreviousChar": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Char"
+ },
+ "Text.TransposePreviousLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Line"
+ },
+ "Text.TransposePreviousWord": {
+  "kind": "script",
+  "target": "",
+  "text": "Previous &Word"
+ },
+ "Text.TrimBlanks": {
+  "kind": "script",
+  "target": "",
+  "text": "Leading And Trailing &Blanks"
+ },
+ "Text.TrimLeadingBlanks": {
+  "kind": "script",
+  "target": "",
+  "text": "&Leading Blanks"
+ },
+ "Text.TrimTrailingBlanks": {
+  "kind": "script",
+  "target": "",
+  "text": "&Trailing Blanks"
+ },
+ "Text.Uncomment": {
+  "kind": "script",
+  "target": "",
+  "text": "&Uncomment Selection"
+ },
+ "Text.Undo": {
+  "kind": "script",
+  "target": "",
+  "text": "&Undo"
+ },
+ "Text.Unfold": {
+  "kind": "script",
+  "target": "",
+  "text": "&Unfold"
+ },
+ "Text.UnfoldAll": {
+  "kind": "script",
+  "target": "",
+  "text": "Unfold &All"
+ },
+ "Text.UnfoldCategory": {
+  "kind": "action",
+  "target": "",
+  "text": "Unfold &Category"
+ },
+ "Text.UnfoldInside": {
+  "kind": "script",
+  "target": "",
+  "text": "Unfold &Inside"
+ },
+ "Text.UnifyEolToCR": {
+  "kind": "script",
+  "target": "",
+  "text": "To &MacOS 9 CR"
+ },
+ "Text.UnifyEolToCRLF": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Windows CRLF"
+ },
+ "Text.UnifyEolToLF": {
+  "kind": "script",
+  "target": "",
+  "text": "To &Unix LF"
+ },
+ "Text.Untabify": {
+  "kind": "script",
+  "target": "",
+  "text": "&Untabify Selected Lines"
+ },
+ "Text.ZoomIn": {
+  "kind": "script",
+  "target": "",
+  "text": "Zoom &In"
+ },
+ "Text.ZoomOut": {
+  "kind": "script",
+  "target": "",
+  "text": "Zoom &Out"
+ },
+ "Tmux.AttachSession": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let tmuxSessionNames = window.activeMuxDesktop ? window.activeMuxDesktop.tmuxSessionNames : [];\n      return tmuxSessionNames.length ? tmuxSessionNames : qsTr('[Session list is empty]');\n    }"
+ },
+ "Tmux.DetachClient": {
+  "kind": "script",
+  "target": "",
+  "text": "&Detach Client"
+ },
+ "Tmux.ExecuteTmuxCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "&Execute Tmux Command"
+ },
+ "Tmux.KillSession": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      let tmuxSessionNames = window.activeMuxDesktop ? window.activeMuxDesktop.tmuxSessionNames : [];\n      return tmuxSessionNames.length ? tmuxSessionNames : qsTr('[Session list is empty]');\n    }"
+ },
+ "Tmux.RenameSession": {
+  "kind": "script",
+  "target": "",
+  "text": "Rename &Session"
+ },
+ "Tmux.SelectLayout": {
+  "kind": "script",
+  "target": "",
+  "text": "() => {\n      return ['Even horizontal', 'Even vertical', 'Main horizontal', 'Main horizontal mirrored', 'Main vertical', 'Main vertical mirrored', 'Tiled'];\n    }"
+ },
+ "Tmux.SynchronizePanes": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { return ['On', 'Off']; }"
+ },
+ "Tool.BuildScheme": {
+  "kind": "script",
+  "target": "",
+  "text": "&Build"
+ },
+ "Tool.CancelBuildScheme": {
+  "kind": "script",
+  "target": "",
+  "text": "&Cancel Build"
+ },
+ "Tool.ExternalToolList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let tools = window.activeKit.tools(); return tools.length ? tools : qsTr('[Empty]') }"
+ },
+ "Tool.ManageExternalTools": {
+  "kind": "action",
+  "target": "",
+  "text": "&External Tools..."
+ },
+ "Tool.ManageSchemeTools": {
+  "kind": "action",
+  "target": "",
+  "text": "${Scheme} &Tools..."
+ },
+ "Tool.RunToolDialog": {
+  "kind": "script",
+  "target": "",
+  "text": "&Run Tool..."
+ },
+ "Tool.SchemeToolList": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let scheme = window.activeView().scheme(); let tools = window.activeKit.tools('', scheme); return tools.length ? tools : qsTr('[Empty]') }"
+ },
+ "Tool.StopToolDialog": {
+  "kind": "script",
+  "target": "",
+  "text": "Stop Tools..."
+ },
+ "TransferPane.OpenTargetDirectory": {
+  "kind": "script",
+  "target": "",
+  "text": "&Open target directory"
+ },
+ "TransferPane.Pause": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let transfer = window.activeKit.pane('TransferPane'); return transfer && transfer.isPaused() ? qsTr('&Resume') : qsTr('&Pause') }"
+ },
+ "TransferPane.Remove": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remove"
+ },
+ "Window.ActivateEditor": {
+  "kind": "script",
+  "target": "",
+  "text": "&Editor"
+ },
+ "Window.ActivateNextView": {
+  "kind": "script",
+  "target": "",
+  "text": "Activate &Next View"
+ },
+ "Window.ActivatePreviousView": {
+  "kind": "script",
+  "target": "",
+  "text": "Activate &Previous View"
+ },
+ "Window.ActivateTerminal": {
+  "kind": "script",
+  "target": "",
+  "text": "&Terminal"
+ },
+ "Window.ClearRecentUrls": {
+  "kind": "script",
+  "target": "",
+  "text": "&Clear Recent Urls"
+ },
+ "Window.Close": {
+  "kind": "script",
+  "target": "",
+  "text": "Close &Window"
+ },
+ "Window.CloseActiveDock": {
+  "kind": "script",
+  "target": "",
+  "text": "Close Dock"
+ },
+ "Window.CloseActiveGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "Close Group"
+ },
+ "Window.CloseActiveView": {
+  "kind": "script",
+  "target": "",
+  "text": "&Close View"
+ },
+ "Window.CloseAllViews": {
+  "kind": "script",
+  "target": "",
+  "text": "Close &All Views"
+ },
+ "Window.CloseAllViewsButActive": {
+  "kind": "script",
+  "target": "",
+  "text": "Close All Views But &Active"
+ },
+ "Window.CloseRightViews": {
+  "kind": "script",
+  "target": "",
+  "text": "Close All Views To The &Right"
+ },
+ "Window.DuplicateView": {
+  "kind": "script",
+  "target": "",
+  "text": "&Duplicate View"
+ },
+ "Window.Favorites": {
+  "kind": "action",
+  "target": "",
+  "text": "&Favorites"
+ },
+ "Window.GotoAddressBar": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Address Bar"
+ },
+ "Window.GotoFile": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &File..."
+ },
+ "Window.GotoLine": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Position..."
+ },
+ "Window.GotoSession": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Session..."
+ },
+ "Window.GotoSymbol": {
+  "kind": "script",
+  "target": "",
+  "text": "Goto &Symbol..."
+ },
+ "Window.KitMore": {
+  "kind": "action",
+  "target": "",
+  "text": "Show &More Tools"
+ },
+ "Window.LockScreen": {
+  "kind": "script",
+  "target": "",
+  "text": "&Lock Screen"
+ },
+ "Window.MoveGroupToGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let allGroupNames = window.activeKit.allGroupNames(); return allGroupNames.length ? allGroupNames : qsTr('[Group list is empty]') }"
+ },
+ "Window.MoveViewToGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let allGroupNames = window.activeKit.allGroupNames(); return allGroupNames.length ? allGroupNames : qsTr('[Group list is empty]') }"
+ },
+ "Window.NavigationList": {
+  "kind": "action",
+  "target": "",
+  "text": "[Navigation list is empty]"
+ },
+ "Window.OpenFocusModeSettings": {
+  "kind": "script",
+  "target": "",
+  "text": "Focus Mode &Settings..."
+ },
+ "Window.OpenSettings": {
+  "kind": "script",
+  "target": "",
+  "text": "&Settings..."
+ },
+ "Window.Properties": {
+  "kind": "action",
+  "target": "",
+  "text": "Proper&ties..."
+ },
+ "Window.RecentUrls": {
+  "kind": "script",
+  "target": "",
+  "text": "() => { let urls = window.activeKit.recentUrls(); return urls.length ? urls : qsTr('[Recent urls is empty]'); }"
+ },
+ "Window.RenameView": {
+  "kind": "script",
+  "target": "",
+  "text": "&Rename View"
+ },
+ "Window.ReopenClosedView": {
+  "kind": "script",
+  "target": "",
+  "text": "&Reopen Closed View"
+ },
+ "Window.RepeatLastCommand": {
+  "kind": "action",
+  "target": "",
+  "text": "&Repeat Last Command"
+ },
+ "Window.SetCommandMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Command Mode"
+ },
+ "Window.SetLocalMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Local Mode"
+ },
+ "Window.SetNormalMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Normal Mode"
+ },
+ "Window.SetRemoteMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Remote Mode"
+ },
+ "Window.SetTabColor": {
+  "kind": "script",
+  "target": "",
+  "text": "&Color..."
+ },
+ "Window.SetTabColorDarkCyan": {
+  "kind": "script",
+  "target": "",
+  "text": "&Dark Cyan"
+ },
+ "Window.SetTabColorDeepPink": {
+  "kind": "script",
+  "target": "",
+  "text": "&Deep Pink"
+ },
+ "Window.SetTabColorEmpty": {
+  "kind": "script",
+  "target": "",
+  "text": "&Empty"
+ },
+ "Window.SetTabColorForestGreen": {
+  "kind": "script",
+  "target": "",
+  "text": "&Forest Green"
+ },
+ "Window.SetTabColorGoldenrod": {
+  "kind": "script",
+  "target": "",
+  "text": "&Goldenrod"
+ },
+ "Window.SetTabColorIndianRed": {
+  "kind": "script",
+  "target": "",
+  "text": "&Indian Red"
+ },
+ "Window.SetTabColorMediumOrchid": {
+  "kind": "script",
+  "target": "",
+  "text": "&Medium Orchid"
+ },
+ "Window.SetTabColorMediumSlateBlue": {
+  "kind": "script",
+  "target": "",
+  "text": "&Medium Slate Blue"
+ },
+ "Window.SetTabColorOlive": {
+  "kind": "script",
+  "target": "",
+  "text": "&Olive"
+ },
+ "Window.SetTabColorRed": {
+  "kind": "script",
+  "target": "",
+  "text": "&Red"
+ },
+ "Window.SetTabColorRoyalBlue": {
+  "kind": "script",
+  "target": "",
+  "text": "&Royal Blue"
+ },
+ "Window.SetTabColorSteelBlue": {
+  "kind": "script",
+  "target": "",
+  "text": "&Steel Blue"
+ },
+ "Window.SetTabColorTeal": {
+  "kind": "script",
+  "target": "",
+  "text": "&Teal"
+ },
+ "Window.ShowPaletteAnything": {
+  "kind": "script",
+  "target": "",
+  "text": "&Anything Palette..."
+ },
+ "Window.ShowPaletteCommand": {
+  "kind": "script",
+  "target": "",
+  "text": "&Command Palette..."
+ },
+ "Window.ShowPaletteMultiplexer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Mux/Tmux Palette..."
+ },
+ "Window.ShowPaneExplorer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Explorer"
+ },
+ "Window.ShowPaneFiler": {
+  "kind": "script",
+  "target": "",
+  "text": "&Filer"
+ },
+ "Window.ShowPaneOutline": {
+  "kind": "script",
+  "target": "",
+  "text": "&Outline"
+ },
+ "Window.ShowPaneOutput": {
+  "kind": "script",
+  "target": "",
+  "text": "&Output"
+ },
+ "Window.ShowPaneProject": {
+  "kind": "script",
+  "target": "",
+  "text": "&Project"
+ },
+ "Window.ShowPaneSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Sender"
+ },
+ "Window.ShowPaneSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Session"
+ },
+ "Window.ShowPaneShell": {
+  "kind": "script",
+  "target": "",
+  "text": "&Shell"
+ },
+ "Window.ShowPaneTransfer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Transfer"
+ },
+ "Window.SplitDock": {
+  "kind": "script",
+  "target": "",
+  "text": "&Split"
+ },
+ "Window.SplitGroupHorizontally": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Group &Horizontally"
+ },
+ "Window.SplitGroupVertically": {
+  "kind": "script",
+  "target": "",
+  "text": "Split Group &Vertically"
+ },
+ "Window.SplitViewHorizontally": {
+  "kind": "script",
+  "target": "",
+  "text": "Split View &Horizontally"
+ },
+ "Window.SplitViewToBottomGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "&Bottom Group"
+ },
+ "Window.SplitViewToLeftGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "&Left Group"
+ },
+ "Window.SplitViewToRightGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "&Right Group"
+ },
+ "Window.SplitViewToTopGroup": {
+  "kind": "script",
+  "target": "",
+  "text": "&Top Group"
+ },
+ "Window.SplitViewVertically": {
+  "kind": "script",
+  "target": "",
+  "text": "Split View &Vertically"
+ },
+ "Window.ToggleAlwaysOnTop": {
+  "kind": "script",
+  "target": "",
+  "text": "&Always On Top"
+ },
+ "Window.ToggleBottomDockArea": {
+  "kind": "script",
+  "target": "",
+  "text": "&Bottom Docks"
+ },
+ "Window.ToggleDebugMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Debug Mode"
+ },
+ "Window.ToggleDockFloating": {
+  "kind": "script",
+  "target": "",
+  "text": "&Float"
+ },
+ "Window.ToggleFocusMode": {
+  "kind": "script",
+  "target": "",
+  "text": "&Focus Mode"
+ },
+ "Window.ToggleFullScreen": {
+  "kind": "script",
+  "target": "",
+  "text": "&Full Screen"
+ },
+ "Window.ToggleLeftDockArea": {
+  "kind": "script",
+  "target": "",
+  "text": "&Left Docks"
+ },
+ "Window.ToggleMenuBar": {
+  "kind": "script",
+  "target": "",
+  "text": "&Menu Bar"
+ },
+ "Window.TogglePaneExplorer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Explorer"
+ },
+ "Window.TogglePaneFiler": {
+  "kind": "script",
+  "target": "",
+  "text": "&Filer"
+ },
+ "Window.TogglePaneOutline": {
+  "kind": "script",
+  "target": "",
+  "text": "&Outline"
+ },
+ "Window.TogglePaneOutput": {
+  "kind": "script",
+  "target": "",
+  "text": "&Output"
+ },
+ "Window.TogglePaneProject": {
+  "kind": "script",
+  "target": "",
+  "text": "&Project"
+ },
+ "Window.TogglePaneSender": {
+  "kind": "script",
+  "target": "",
+  "text": "&Sender"
+ },
+ "Window.TogglePaneSession": {
+  "kind": "script",
+  "target": "",
+  "text": "&Session"
+ },
+ "Window.TogglePaneShell": {
+  "kind": "script",
+  "target": "",
+  "text": "&Shell"
+ },
+ "Window.TogglePaneTransfer": {
+  "kind": "script",
+  "target": "",
+  "text": "&Transfer"
+ },
+ "Window.ToggleQuickBar": {
+  "kind": "script",
+  "target": "",
+  "text": "&Quick Bar"
+ },
+ "Window.ToggleRightDockArea": {
+  "kind": "script",
+  "target": "",
+  "text": "&Right Docks"
+ },
+ "Window.ToggleStatusBar": {
+  "kind": "script",
+  "target": "",
+  "text": "&Status Bar"
+ },
+ "Window.ToolbarCustomize": {
+  "kind": "action",
+  "target": "",
+  "text": "&Customize..."
+ },
+ "Window.ToolbarList": {
+  "kind": "action",
+  "target": "",
+  "text": "[Toolbar list is empty]"
+ },
+ "Window.WindowList": {
+  "kind": "action",
+  "target": "",
+  "text": "[Windows list is empty]"
+ },
+ "Window.WindowManager": {
+  "kind": "action",
+  "target": "",
+  "text": "Windows &Manager..."
+ }
+}

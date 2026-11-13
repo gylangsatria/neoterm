@@ -79,6 +79,11 @@ impl Screen {
         self.parser.advance(&mut self.term, bytes);
     }
 
+    /// Geser viewport ke scrollback; positif = ke baris lama.
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(alacritty_terminal::grid::Scroll::Delta(lines));
+    }
+
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
         self.columns = columns;
         self.screen_lines = screen_lines;

@@ -109,6 +109,11 @@ impl LocalSession {
         false
     }
 
+    /// Cek proses tanpa memblokir (dipakai renderer per frame).
+    pub fn poll_exit(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
     /// Ambil grid akhir. Proses dimatikan kalau masih hidup.
     pub fn into_screen(mut self) -> Screen {
         self.stop();

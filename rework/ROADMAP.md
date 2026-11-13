@@ -155,5 +155,10 @@ Tugas pendukung M0 (kecil, wajib):
    (program nyata lewat PTY). Bukti: `htop` render penuh di alt-screen, `vi`
    menerima input dan menulis file. **Belum**: `tmux` (tidak terpasang) dan
    `vttest` (interaktif, diganti corpus in-crate).
-4. Berikutnya: renderer `egui` di atas `Screen` + input keyboard/mouse, lalu
-   `tmux`/`vttest` diverifikasi saat paketnya tersedia.
+4. ~~Renderer `egui` di atas `Screen` + input keyboard.~~ **Selesai** (belum commit):
+   `--window` menggambar per-run (fg/bg/underline/strike/inverse), cursor, wheel
+   (scrollback atau panah di alt-screen), resize → `pty.resize`, encoder keyboard
+   (Ctrl/Alt, arrow app-mode, F1–F12). Verifikasi visual lewat `NEOTERM_SNAPSHOT`
+   (PPM) tanpa screenshot tool host: `htop` tampil penuh, CJK via fontconfig.
+   **Belum**: mouse (selection/klik/link), copy-paste, search, scrollbar.
+5. Berikutnya: mouse + seleksi + clipboard, lalu `tmux`/`vttest` saat paketnya ada.

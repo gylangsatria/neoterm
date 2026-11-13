@@ -3,6 +3,7 @@
 mod data;
 mod pty;
 mod term;
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +29,7 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Some("--replay") => replay(&args[1..]),
         Some("--record") => record(&args[1..]),
+        Some("--window") => window(&args[1..]),
         _ => {
             usage();
             Ok(ExitCode::from(2))
@@ -40,7 +42,8 @@ fn usage() {
         "usage:\n  \
          neoterm --dump\n  \
          neoterm --replay <file> [--cols N] [--rows N] [--history N]\n  \
-         neoterm --record [--input <file>] [--timeout MS] [--cols N] [--rows N] -- <cmd> [args...]"
+         neoterm --record [--input <file>] [--timeout MS] [--cols N] [--rows N] -- <cmd> [args...]\n  \
+         neoterm --window -- <cmd> [args...]"
     );
 }
 
@@ -120,5 +123,18 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         eprintln!("neoterm: timeout {}ms, proses dimatikan", opts.timeout.as_millis());
     }
     println!("{}", session.into_screen().dump());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Buka window GUI; tanpa command pakai shell login ($SHELL).
+fn window(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let opts = parse(args)?;
+    let mut rest = opts.rest;
+    let program = if rest.is_empty() {
+        std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
+    } else {
+        rest.remove(0)
+    };
+    ui::run(&program, &rest, opts.columns, opts.rows)?;
     Ok(ExitCode::SUCCESS)
 }

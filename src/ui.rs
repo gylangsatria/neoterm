@@ -1,0 +1,558 @@
+//! Renderer egui untuk satu sesi + input keyboard → byte PTY.
+//!
+//! Cell digambar per-run (bukan per-cell) supaya satu baris jarang lebih dari
+//! beberapa galley. Font memakai monospace bawaan egui, tanpa fontconfig.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2,
+};
+
+use crate::pty::LocalSession;
+use crate::term::Screen;
+
+pub fn run(
+    program: &str,
+    args: &[String],
+    columns: u16,
+    rows: u16,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let session = LocalSession::spawn(program, args, columns, rows)?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("neoterm")
+            .with_inner_size([960.0, 600.0])
+            .with_min_inner_size([160.0, 80.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "neoterm",
+        options,
+        Box::new(move |cc| Ok(Box::new(TermApp::new(session, cc)))),
+    )?;
+    Ok(())
+}
+
+struct Palette {
+    fg: Color32,
+    bg: Color32,
+    cursor: Color32,
+    ansi: [Color32; 16],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        // xterm default: 16 warna ANSI.
+        const ANSI: [u32; 16] = [
+            0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
+            0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+        ];
+        Self {
+            fg: Color32::from_rgb(0xd0, 0xd0, 0xd0),
+            bg: Color32::from_rgb(0x10, 0x10, 0x10),
+            cursor: Color32::from_rgb(0xd0, 0xd0, 0xd0),
+            ansi: ANSI.map(|c| {
+                Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+            }),
+        }
+    }
+}
+
+struct TermApp {
+    session: LocalSession,
+    screen: Arc<Mutex<Screen>>,
+    font: FontId,
+    palette: Palette,
+    title: String,
+    snapshot: Option<Snapshot>,
+}
+
+/// `NEOTERM_SNAPSHOT=<file.ppm>`: ambil satu frame lalu keluar. Dipakai untuk
+/// memverifikasi renderer tanpa perlu screenshot tool di host.
+struct Snapshot {
+    path: String,
+    frames: u32,
+    requested: bool,
+    at: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    fg: Color32,
+    bg: Color32,
+    underline: bool,
+    strike: bool,
+}
+
+impl TermApp {
+    fn new(session: LocalSession, cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        install_system_fallback(&cc.egui_ctx);
+        Self {
+            screen: session.screen(),
+            session,
+            font: FontId::monospace(14.0),
+            palette: Palette::default(),
+            title: String::new(),
+            snapshot: std::env::var("NEOTERM_SNAPSHOT").ok().map(|path| Snapshot {
+                path,
+                frames: 0,
+                requested: false,
+                at: std::env::var("NEOTERM_SNAPSHOT_FRAME")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(3),
+            }),
+        }
+    }
+
+    /// Lebar & tinggi satu cell, dari metrik font monospace.
+    fn cell_size(ctx: &egui::Context, font: &FontId) -> (f32, f32) {
+        ctx.fonts_mut(|f| (f.glyph_width(font, 'M').max(1.0), f.row_height(font)))
+    }
+
+    /// Minta satu screenshot setelah beberapa frame, tulis PPM, lalu tutup.
+    fn snapshot(&mut self, ctx: &egui::Context) {
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.frames += 1;
+        }
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            if let Some(snapshot) = self.snapshot.take() {
+                if let Err(err) = write_ppm(&snapshot.path, &image) {
+                    eprintln!("neoterm: gagal menulis {}: {err}", snapshot.path);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if self.snapshot.as_ref().is_some_and(|s| s.frames >= s.at && !s.requested) {
+            if let Some(snapshot) = self.snapshot.as_mut() {
+                snapshot.requested = true;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+    }
+}
+
+impl eframe::App for TermApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.session.poll_exit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        self.snapshot(ctx);
+
+        let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
+        let (mode, title) = {
+            let screen = self.screen.lock().unwrap();
+            (screen.mode(), screen.events().title())
+        };
+        if title != self.title && !title.is_empty() {
+            self.title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+
+        let mut input = Vec::new();
+        let mut scroll = 0.0;
+        ctx.input(|i| {
+            scroll = i.raw_scroll_delta.y;
+            for event in &i.events {
+                input.extend(encode(event, mode));
+            }
+        });
+
+        if scroll != 0.0 {
+            let lines = (scroll / cell_h).round() as i32;
+            let lines = if lines == 0 { scroll.signum() as i32 } else { lines };
+            if mode.contains(TermMode::ALT_SCREEN) {
+                // Mode alt-screen: wheel dikirim sebagai tombol panah.
+                let seq: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                for _ in 0..lines.unsigned_abs() {
+                    input.extend_from_slice(seq);
+                }
+            } else {
+                self.screen.lock().unwrap().scroll(lines);
+            }
+        }
+
+        if !input.is_empty() {
+            let _ = self.session.write(&input);
+        }
+
+        let palette_bg = self.palette.bg;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(palette_bg))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let columns = ((rect.width() / cell_w).floor() as usize).max(2);
+                let rows = ((rect.height() / cell_h).floor() as usize).max(1);
+                let stale = {
+                    let screen = self.screen.lock().unwrap();
+                    screen.columns() != columns || screen.screen_lines() != rows
+                };
+                if stale {
+                    let _ = self.session.resize(columns as u16, rows as u16);
+                }
+                self.paint(ui, rect, cell_w, cell_h);
+            });
+
+        // ponytail: repaint tetap 60fps; ganti dengan wake-up dari reader thread
+        // (Event proxy) kalau konsumsi CPU jadi masalah.
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+
+impl TermApp {
+    fn paint(&self, ui: &egui::Ui, rect: Rect, cell_w: f32, cell_h: f32) {
+        let painter = ui.painter();
+        let screen = self.screen.lock().unwrap();
+        let columns = screen.columns();
+
+        for row in 0..screen.screen_lines() {
+            let y = rect.min.y + row as f32 * cell_h;
+            let mut col = 0;
+            while col < columns {
+                let cell = screen.cell(row, col);
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    col += 1;
+                    continue;
+                }
+                let style = self.style(&cell);
+                let start = col;
+                let mut text = String::new();
+                while col < columns {
+                    let cell = screen.cell(row, col);
+                    if cell
+                        .flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        break;
+                    }
+                    if self.style(&cell) != style {
+                        break;
+                    }
+                    text.push(cell.c);
+                    col += 1;
+                }
+
+                let x = rect.min.x + start as f32 * cell_w;
+                let width = (col - start) as f32 * cell_w;
+                let pos = Pos2::new(x, y);
+                if style.bg != self.palette.bg {
+                    painter.rect_filled(Rect::from_min_size(pos, Vec2::new(width, cell_h)), 0.0, style.bg);
+                }
+                if !text.trim().is_empty() {
+                    painter.text(pos, Align2::LEFT_TOP, &text, self.font.clone(), style.fg);
+                }
+                if style.underline || style.strike {
+                    let line_y = if style.strike { y + cell_h * 0.5 } else { y + cell_h - 1.0 };
+                    painter.line_segment(
+                        [Pos2::new(x, line_y), Pos2::new(x + width, line_y)],
+                        Stroke::new(1.0, style.fg),
+                    );
+                }
+            }
+        }
+
+        let (cursor_row, cursor_col) = screen.cursor();
+        if cursor_row >= 0
+            && (cursor_row as usize) < screen.screen_lines()
+            && screen.mode().contains(TermMode::SHOW_CURSOR)
+        {
+            let pos = Pos2::new(
+                rect.min.x + cursor_col as f32 * cell_w,
+                rect.min.y + cursor_row as f32 * cell_h,
+            );
+            painter.rect_stroke(
+                Rect::from_min_size(pos, Vec2::new(cell_w, cell_h)),
+                0.0,
+                Stroke::new(1.0, self.palette.cursor),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    fn style(&self, cell: &Cell) -> Style {
+        let mut fg = self.color(cell.fg);
+        let mut bg = self.color(cell.bg);
+        if cell.flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if cell.flags.contains(Flags::HIDDEN) {
+            fg = bg;
+        }
+        if cell.flags.contains(Flags::DIM) {
+            fg = fg.gamma_multiply(0.6);
+        }
+        Style {
+            fg,
+            bg,
+            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+            strike: cell.flags.contains(Flags::STRIKEOUT),
+        }
+    }
+
+    fn color(&self, color: Color) -> Color32 {
+        match color {
+            Color::Named(name) => self.named(name),
+            Color::Spec(rgb) => Color32::from_rgb(rgb.r, rgb.g, rgb.b),
+            Color::Indexed(index) => self.indexed(index),
+        }
+    }
+
+    fn named(&self, name: NamedColor) -> Color32 {
+        use NamedColor::*;
+        let index = match name {
+            Black | DimBlack => 0,
+            Red | DimRed => 1,
+            Green | DimGreen => 2,
+            Yellow | DimYellow => 3,
+            Blue | DimBlue => 4,
+            Magenta | DimMagenta => 5,
+            Cyan | DimCyan => 6,
+            White | DimWhite => 7,
+            BrightBlack => 8,
+            BrightRed => 9,
+            BrightGreen => 10,
+            BrightYellow => 11,
+            BrightBlue => 12,
+            BrightMagenta => 13,
+            BrightCyan => 14,
+            BrightWhite => 15,
+            Cursor => return self.palette.cursor,
+
+            Background => return self.palette.bg,
+            _ => return self.palette.fg,
+        };
+        self.palette.ansi[index]
+    }
+
+    /// 16 ANSI, lalu 6×6×6 color cube, lalu 24 abu-abu (xterm).
+    fn indexed(&self, index: u8) -> Color32 {
+        match index {
+            0..=15 => self.palette.ansi[index as usize],
+            16..=231 => {
+                let i = index - 16;
+                let step = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                Color32::from_rgb(step(i / 36), step((i % 36) / 6), step(i % 6))
+            }
+            _ => {
+                let v = 8 + (index - 232) * 10;
+                Color32::from_rgb(v, v, v)
+            }
+        }
+    }
+}
+
+
+/// Terjemahkan satu event egui jadi byte untuk PTY.
+fn encode(event: &egui::Event, mode: TermMode) -> Vec<u8> {
+    match event {
+        egui::Event::Text(text) => text.as_bytes().to_vec(),
+        egui::Event::Key { key, pressed: true, modifiers, .. } => {
+            key_bytes(*key, *modifiers, mode).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Tombol non-teks + kombinasi Ctrl/Alt. Tombol biasa dibiarkan `None` supaya
+/// `Event::Text` yang mengirim (kalau tidak, satu ketikan jadi dua).
+fn key_bytes(key: Key, modifiers: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
+    let application = mode.contains(TermMode::APP_CURSOR);
+    let fixed: &[u8] = match key {
+        Key::Enter => b"\r",
+        Key::Tab if modifiers.shift => b"\x1b[Z",
+        Key::Tab => b"\t",
+        Key::Backspace => b"\x7f",
+        Key::Escape => b"\x1b",
+        Key::ArrowUp if application => b"\x1bOA",
+        Key::ArrowUp => b"\x1b[A",
+        Key::ArrowDown if application => b"\x1bOB",
+        Key::ArrowDown => b"\x1b[B",
+        Key::ArrowRight if application => b"\x1bOC",
+        Key::ArrowRight => b"\x1b[C",
+        Key::ArrowLeft if application => b"\x1bOD",
+        Key::ArrowLeft => b"\x1b[D",
+        Key::Home => b"\x1b[H",
+        Key::End => b"\x1b[F",
+        Key::Insert => b"\x1b[2~",
+        Key::Delete => b"\x1b[3~",
+        Key::PageUp => b"\x1b[5~",
+        Key::PageDown => b"\x1b[6~",
+        Key::F1 => b"\x1bOP",
+        Key::F2 => b"\x1bOQ",
+        Key::F3 => b"\x1bOR",
+        Key::F4 => b"\x1bOS",
+        Key::F5 => b"\x1b[15~",
+        Key::F6 => b"\x1b[17~",
+        Key::F7 => b"\x1b[18~",
+        Key::F8 => b"\x1b[19~",
+        Key::F9 => b"\x1b[20~",
+        Key::F10 => b"\x1b[21~",
+        Key::F11 => b"\x1b[23~",
+        Key::F12 => b"\x1b[24~",
+        _ => {
+            if !(modifiers.ctrl || modifiers.alt) {
+                return None;
+            }
+            let ch = key_char(key)?.to_ascii_lowercase();
+            return Some(if modifiers.ctrl {
+                vec![control_byte(ch)?]
+            } else {
+                vec![0x1b, ch as u8]
+            });
+        }
+    };
+    Some(fixed.to_vec())
+}
+
+fn key_char(key: Key) -> Option<char> {
+    let name = format!("{key:?}");
+    match name.as_str() {
+        "Space" => Some(' '),
+        _ if name.len() == 1 => name.chars().next(),
+        _ if name.starts_with("Num") && name.len() == 4 => name.chars().nth(3),
+        _ => None,
+    }
+}
+
+/// Ctrl+<char> mengikuti tabel ASCII control.
+fn control_byte(ch: char) -> Option<u8> {
+    match ch.to_ascii_lowercase() {
+        'a'..='z' => Some(ch.to_ascii_lowercase() as u8 & 0x1f),
+        ' ' | '@' => Some(0),
+        '[' => Some(0x1b),
+        '\\' => Some(0x1c),
+        ']' => Some(0x1d),
+        '^' => Some(0x1e),
+        '_' => Some(0x1f),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn text_event_passes_through_as_utf8() {
+        assert_eq!(encode(&egui::Event::Text("né".into()), TermMode::NONE), "né".as_bytes());
+    }
+
+    #[test]
+    fn enter_and_backspace_use_ascii_variants() {
+        assert_eq!(encode(&key(Key::Enter, Modifiers::NONE), TermMode::NONE), b"\r");
+        assert_eq!(encode(&key(Key::Backspace, Modifiers::NONE), TermMode::NONE), b"\x7f");
+    }
+
+    #[test]
+    fn arrows_respect_application_cursor_mode() {
+        let normal = encode(&key(Key::ArrowUp, Modifiers::NONE), TermMode::NONE);
+        assert_eq!(normal, b"\x1b[A");
+        let application = encode(&key(Key::ArrowUp, Modifiers::NONE), TermMode::APP_CURSOR);
+        assert_eq!(application, b"\x1bOA");
+    }
+
+    #[test]
+    fn ctrl_letters_become_control_bytes() {
+        assert_eq!(encode(&key(Key::C, Modifiers::CTRL), TermMode::NONE), b"\x03");
+        assert_eq!(encode(&key(Key::D, Modifiers::CTRL), TermMode::NONE), b"\x04");
+        assert_eq!(encode(&key(Key::Space, Modifiers::CTRL), TermMode::NONE), b"\0");
+    }
+
+    #[test]
+    fn alt_letters_get_escape_prefix() {
+        assert_eq!(encode(&key(Key::B, Modifiers::ALT), TermMode::NONE), b"\x1bb");
+    }
+
+    #[test]
+    fn plain_letters_are_left_to_text_events() {
+        assert!(encode(&key(Key::A, Modifiers::NONE), TermMode::NONE).is_empty());
+    }
+
+    #[test]
+    fn function_keys_and_shift_tab() {
+        assert_eq!(encode(&key(Key::F5, Modifiers::NONE), TermMode::NONE), b"\x1b[15~");
+        assert_eq!(encode(&key(Key::Tab, Modifiers::SHIFT), TermMode::NONE), b"\x1b[Z");
+    }
+
+    #[test]
+    fn key_release_is_ignored() {
+        let event = egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+        assert!(encode(&event, TermMode::NONE).is_empty());
+    }
+}
+
+
+/// PPM P6: bisa dibaca ImageMagick tanpa menambah dependency PNG.
+fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
+    let [width, height] = image.size;
+    let mut out = Vec::with_capacity(16 + width * height * 3);
+    out.extend_from_slice(format!("P6\n{width} {height}\n255\n").as_bytes());
+    for pixel in &image.pixels {
+        out.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b()]);
+    }
+    std::fs::write(path, out)
+}
+
+/// Tambahkan fallback CJK dari fontconfig supaya karakter di luar font bawaan
+/// egui tidak jadi tofu. Gagal senyap kalau `fc-list` / font tidak ada.
+fn install_system_fallback(ctx: &egui::Context) {
+    let Some(path) = cjk_font_path() else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("system-cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
+        fonts.families.entry(family).or_default().push("system-cjk".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
+/// `fc-match` mengembalikan font default yang belum tentu punya glyph CJK,
+/// jadi pakai `fc-list :lang=zh` (yang memang memfilter cakupan).
+fn cjk_font_path() -> Option<String> {
+    let output = std::process::Command::new("fc-list")
+        .args(["-f", "%{file}\n", ":lang=zh"])
+        .output()
+        .ok()?;
+    let listed = String::from_utf8(output.stdout).ok()?;
+    let paths: Vec<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
+    paths
+        .iter()
+        .find(|path| path.contains("NotoSansCJK-Regular"))
+        .or_else(|| paths.first())
+        .map(|path| (*path).to_owned())
+}

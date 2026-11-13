@@ -1,53 +1,58 @@
 # WindTerm 2.7.0 — Reverse Engineering Dossier
 
-Hasil analisis read-only terhadap `/media/gylang/DATA/Apps/WindTerm_2.7.0`.
-Tujuannya: **spesifikasi perilaku + format** supaya aplikasi setara bisa dibangun ulang,
-bukan menyalin aset/binari WindTerm.
+Result of a read-only analysis of `/media/gylang/DATA/Apps/WindTerm_2.7.0`.
+Goal: **behavior and format specification** so an equivalent application can be
+rebuilt, not a copy of WindTerm assets/binaries.
 
-## Isi
+## Contents
 
-| File | Isi |
+| File | Contents |
 |---|---|
-| `docs/01-arsitektur.md` | Stack, dependensi, layout direktori, model data-driven |
-| `docs/02-format-data.md` | Semua format file (JSONC, YAML, QSS, .term, .lexer, profil, enkripsi) |
-| `docs/03-scripting-api.md` | Mesin JS, 383 member API, hook actions/keymaps/statusbar/applet |
-| `docs/04-protokol-fitur.md` | SSH, telnet, serial, tunnel, transfer, tmux, encoding |
-| `docs/05-modul-biner.md` | Fakta ELF, inventaris kelas, skema secret, langkah analisis lanjut |
-| `docs/06-roadmap-reimplementasi.md` | Milestone + pilihan stack untuk reimplementasi bersih |
-| `ROADMAP.md` | Rencana eksekusi: keputusan stack, milestone M0–M7, kriteria terima, cut list |
-| `out/*.json` | Data mesin: `actions.json` (526), `options.json` (269), `script_api.json` (383), `formats.json`, `profile.json`, `history.json`, `elf.json` |
+| `docs/01-architecture.md` | Stack, dependencies, directory layout, data-driven model |
+| `docs/02-data-formats.md` | Every file format (JSONC, YAML, QSS, .term, .lexer, profiles, encryption) |
+| `docs/03-scripting-api.md` | JS engine, 383 API members, action/keymap/statusbar/applet hooks |
+| `docs/04-protocols-and-features.md` | SSH, telnet, serial, tunnel, transfer, tmux, encoding |
+| `docs/05-binary-analysis.md` | ELF facts, class inventory, secret scheme, next analysis steps |
+| `docs/06-reimplementation-roadmap.md` | Milestones + stack options for a clean reimplementation |
+| `ROADMAP.md` | Execution plan: stack decisions, milestones M0–M7, acceptance criteria, cut list |
+| `out/*.json` | Machine data: `actions.json` (526), `options.json` (269), `script_api.json` (383), `formats.json`, `profile.json`, `history.json`, `elf.json` |
 
-## Jalankan toolkit
+## Running the toolkit
 
 ```bash
-python3 tools/wind_inventory.py all          # semua subcommand
-python3 tools/wind_inventory.py api actions  # selektif
+python3 tools/wind_inventory.py all          # every subcommand
+python3 tools/wind_inventory.py api actions  # selective
 ```
 
-Subcommand: `elf api actions options formats profile history`.
-Semua output ke `out/`, tidak menyentuh instalasi. Field sensitif (token/target
-di `~/.wind`) dimasking jadi `<blob>`. Instalasi WindTerm dicari otomatis; jika tidak
-ketemu, set `WINDTERM_APP=/path/ke/WindTerm_2.7.0`.
+Subcommands: `elf api actions options formats profile history`.
+All output goes to `out/`; the installation is never touched. Sensitive fields
+(token/target in `~/.wind`) are masked as `<blob>`. The WindTerm installation is
+located automatically; if that fails, set
+`WINDTERM_APP=/path/to/WindTerm_2.7.0`.
 
-## Temuan inti (TL;DR)
+## Key findings (TL;DR)
 
-1. Ini **aplikasi Qt 5.15.2 yang sangat data-driven**: 526 action, 383 method JS,
-   269 option key, 34 locale, 10 definisi terminal, 3814 definisi command —
-   hampir semua perilaku didefinisikan di file teks, bukan di C++.
-2. Binary 12 MB **stripped**, tapi string exception/LSDA membocorkan nama kelas
-   internal (`TextView`, `TerminalWidget`, `TransferTask`, `TunnelCenter`, `SuperCommander`, dst).
-3. Data pengguna di `~/.wind/profiles/<profil>.v10`. Sebagian field dienkripsi
-   AES-256-CBC + PBKDF2 (master password) — didokumentasikan, tidak dibobol.
-4. Ada mesin JS (QJSEngine) sebagai *extension surface* resmi: keymap, statusbar,
-   applet, trigger, variable, menu/action semuanya bisa ditulis user tanpa patch binary.
+1. This is a **highly data-driven Qt 5.15.2 application**: 526 actions, 383 JS
+   methods, 269 option keys, 34 locales, 10 terminal definitions, 3814 command
+   definitions — almost every behavior is defined in text files, not in C++.
+2. The 12 MB binary is **stripped**, but exception/LSDA strings leak internal
+   class names (`TextView`, `TerminalWidget`, `TransferTask`, `TunnelCenter`,
+   `SuperCommander`, etc.).
+3. User data lives in `~/.wind/profiles/<profile>.v10`. Some fields are
+   encrypted with AES-256-CBC + PBKDF2 (master password) — documented, not broken.
+4. There is a JS engine (QJSEngine) as the official *extension surface*: keymaps,
+   statusbar, applets, triggers, variables, menus/actions can all be written by
+   users without patching the binary.
 
-## Batas kerja
+## Scope limits
 
-`license.txt` = lisensi freeware "AS IS" (KingToolbox). File `*.term`, `*.lexer`,
-`*.protocol` membawa header "private and proprietary ... copy, modify ... is NOT allowed".
-Karena itu: yang dihasilkan di sini adalah **spesifikasi dan tooling**, bukan salinan aset.
-Untuk reimplementasi, turunkan definisi terminal dari `terminfo`/`ncurses` dan tulis
-lexer sendiri — bukan menyalin file `.term`/`.lexer` milik WindTerm.
+`license.txt` is the freeware "AS IS" license (KingToolbox). The `*.term`,
+`*.lexer`, `*.protocol` files carry a header stating "private and proprietary …
+copy, modify … is NOT allowed". Therefore what is produced here is
+**specification and tooling**, not a copy of assets. For a reimplementation,
+derive terminal definitions from `terminfo`/`ncurses` and write your own lexer —
+do not copy WindTerm's `.term`/`.lexer` files.
 
-Tidak termasuk lingkup: bypass lisensi/aktivasi, dekripsi secret tanpa master password
-milik pengguna, redistribusi binari.
+Out of scope: license/activation bypass, decrypting secrets without the user's
+master password, binary redistribution.
+

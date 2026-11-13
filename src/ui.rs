@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
@@ -161,26 +162,15 @@ impl eframe::App for TermApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
 
-        let mut input = Vec::new();
-        let mut scroll = 0.0;
-        ctx.input(|i| {
-            scroll = i.raw_scroll_delta.y;
-            for event in &i.events {
-                input.extend(encode(event, mode));
-            }
-        });
+        let modifiers = ctx.input(|i| i.modifiers);
+        let events = ctx.input(|i| i.events.clone());
+        let (input, copy) = encode_all(&events, mode, modifiers);
 
-        if scroll != 0.0 {
-            let lines = (scroll / cell_h).round() as i32;
-            let lines = if lines == 0 { scroll.signum() as i32 } else { lines };
-            if mode.contains(TermMode::ALT_SCREEN) {
-                // Mode alt-screen: wheel dikirim sebagai tombol panah.
-                let seq: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                for _ in 0..lines.unsigned_abs() {
-                    input.extend_from_slice(seq);
+        if copy {
+            if let Some(text) = self.screen.lock().unwrap().selection_text() {
+                if !text.is_empty() {
+                    ctx.copy_text(text);
                 }
-            } else {
-                self.screen.lock().unwrap().scroll(lines);
             }
         }
 
@@ -203,6 +193,7 @@ impl eframe::App for TermApp {
                     let _ = self.session.resize(columns as u16, rows as u16);
                 }
                 self.paint(ui, rect, cell_w, cell_h);
+                self.pointer(ui, rect, cell_w, cell_h, mode);
             });
 
         // ponytail: repaint tetap 60fps; ganti dengan wake-up dari reader thread
@@ -264,6 +255,23 @@ impl TermApp {
             }
         }
 
+        // Seleksi digambar di atas teks (bukan mengubah warna cell) supaya
+        // tidak perlu menghitung ulang style per cell.
+        if let Some((first, start_col, last, end_col)) = screen.selection_rows() {
+            let highlight = Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80);
+            let last = last.min(screen.screen_lines() as i32 - 1);
+            for row in first.max(0)..=last {
+                let start = if row == first { start_col } else { 0 };
+                let end = if row == last { end_col.min(columns - 1) } else { columns - 1 };
+                let min = Pos2::new(
+                    rect.min.x + start as f32 * cell_w,
+                    rect.min.y + row as f32 * cell_h,
+                );
+                let size = Vec2::new(end.saturating_sub(start) as f32 * cell_w + cell_w, cell_h);
+                painter.rect_filled(Rect::from_min_size(min, size), 0.0, highlight);
+            }
+        }
+
         let (cursor_row, cursor_col) = screen.cursor();
         if cursor_row >= 0
             && (cursor_row as usize) < screen.screen_lines()
@@ -279,6 +287,100 @@ impl TermApp {
                 Stroke::new(1.0, self.palette.cursor),
                 StrokeKind::Inside,
             );
+        }
+    }
+
+    /// Mouse: reporting ke PTY kalau program memintanya, kalau tidak jadi
+    /// seleksi lokal. Wheel: tombol 64/65, panah di alt-screen, atau scrollback.
+    fn pointer(&mut self, ui: &egui::Ui, rect: Rect, cell_w: f32, cell_h: f32, mode: TermMode) {
+        let response = ui.interact(rect, ui.id().with("grid"), egui::Sense::click_and_drag());
+        let (columns, rows) = {
+            let screen = self.screen.lock().unwrap();
+            (screen.columns(), screen.screen_lines())
+        };
+        let cell = |pos: Pos2| {
+            let col = ((pos.x - rect.min.x) / cell_w).floor().max(0.0) as usize;
+            let row = ((pos.y - rect.min.y) / cell_h).floor().max(0.0) as usize;
+            (row.min(rows - 1), col.min(columns - 1))
+        };
+        let (mut row, mut col) = (0, 0);
+        if let Some(pos) = response.hover_pos().or_else(|| response.interact_pointer_pos()) {
+            (row, col) = cell(pos);
+        }
+
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0.0 {
+            let lines = (scroll / cell_h).round() as i32;
+            let lines = if lines == 0 { scroll.signum() as i32 } else { lines };
+            if mode.intersects(TermMode::MOUSE_MODE) {
+                let button = if lines > 0 { 64 } else { 65 };
+                for _ in 0..lines.unsigned_abs() {
+                    let bytes = mouse_bytes(mode, button, col, row, true);
+                    let _ = self.session.write(&bytes);
+                }
+            } else if mode.contains(TermMode::ALT_SCREEN) {
+                // Alt-screen tanpa mouse reporting: wheel jadi tombol panah.
+                let seq: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                let mut bytes = Vec::new();
+                for _ in 0..lines.unsigned_abs() {
+                    bytes.extend_from_slice(seq);
+                }
+                let _ = self.session.write(&bytes);
+            } else {
+                self.screen.lock().unwrap().scroll(lines);
+            }
+        }
+
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let mut bytes = Vec::new();
+            let delta = ui.input(|i| i.pointer.delta());
+            for (button, code) in [
+                (egui::PointerButton::Primary, 0u8),
+                (egui::PointerButton::Middle, 1),
+                (egui::PointerButton::Secondary, 2),
+            ] {
+                let (pressed, released, down) = ui.input(|i| {
+                    (
+                        i.pointer.button_pressed(button),
+                        i.pointer.button_released(button),
+                        i.pointer.button_down(button),
+                    )
+                });
+                if pressed {
+                    bytes.extend(mouse_bytes(mode, code, col, row, true));
+                }
+                // Drag = motion dengan tombol ditahan (kode 32 + tombol).
+                if down && delta != Vec2::ZERO && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                {
+                    bytes.extend(mouse_bytes(mode, 32 + code, col, row, true));
+                }
+                if released {
+                    bytes.extend(mouse_bytes(mode, code, col, row, false));
+                }
+            }
+            if !bytes.is_empty() {
+                let _ = self.session.write(&bytes);
+            }
+            return;
+        }
+
+        // ponytail: seleksi hanya drag; belum ada word/line select, shift-click,
+        // atau autoscroll saat pointer keluar jendela.
+        if response.drag_started() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, col) = cell(pos);
+                self.screen
+                    .lock()
+                    .unwrap()
+                    .selection_start(row, col, SelectionType::Simple);
+            }
+        } else if response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, col) = cell(pos);
+                self.screen.lock().unwrap().selection_update(row, col);
+            }
+        } else if response.clicked() {
+            self.screen.lock().unwrap().selection_clear();
         }
     }
 
@@ -354,6 +456,49 @@ impl TermApp {
     }
 }
 
+
+/// Byte untuk PTY dari seluruh event satu frame, plus flag "salin seleksi ke
+/// clipboard".
+///
+/// `egui-winit` menerjemahkan Ctrl+C/X/V jadi `Copy`/`Cut`/`Paste` sebelum
+/// sampai ke sini, jadi batasnya digeser ke Shift: tanpa Shift = perilaku
+/// terminal (SIGINT/literal), dengan Shift = clipboard lokal.
+fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::new();
+    let mut copy = false;
+    for event in events {
+        match event {
+            egui::Event::Copy if !modifiers.shift => bytes.extend_from_slice(b"\x03"),
+            egui::Event::Cut if !modifiers.shift => bytes.extend_from_slice(b"\x18"),
+            egui::Event::Copy | egui::Event::Cut => copy = true,
+            egui::Event::Paste(text) if modifiers.shift => {
+                if mode.contains(TermMode::BRACKETED_PASTE) {
+                    bytes.extend_from_slice(b"\x1b[200~");
+                    bytes.extend_from_slice(text.as_bytes());
+                    bytes.extend_from_slice(b"\x1b[201~");
+                } else {
+                    bytes.extend_from_slice(text.as_bytes());
+                }
+            }
+            egui::Event::Paste(_) => bytes.push(0x16),
+            event => bytes.extend(encode(event, mode)),
+        }
+    }
+    (bytes, copy)
+}
+
+/// Urutan mouse X10 atau SGR (kolom/baris 1-based, seperti protokol xterm).
+fn mouse_bytes(mode: TermMode, button: u8, col: usize, row: usize, press: bool) -> Vec<u8> {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if press { 'M' } else { 'm' };
+        format!("\x1b[<{};{};{}{end}", button, col + 1, row + 1).into_bytes()
+    } else {
+        // X10 tidak bisa membedakan press/release dan mentok di 223.
+        let col = 33 + (col.min(222) as u8);
+        let row = 33 + (row.min(222) as u8);
+        vec![0x1b, b'[', b'M', 32 + button, col, row]
+    }
+}
 
 /// Terjemahkan satu event egui jadi byte untuk PTY.
 fn encode(event: &egui::Event, mode: TermMode) -> Vec<u8> {
@@ -507,6 +652,45 @@ mod tests {
             modifiers: Modifiers::CTRL,
         };
         assert!(encode(&event, TermMode::NONE).is_empty());
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_and_ctrl_shift_c_copies() {
+        let (bytes, copy) = encode_all(&[egui::Event::Copy], TermMode::NONE, Modifiers::CTRL);
+        assert_eq!(bytes, b"\x03");
+        assert!(!copy);
+
+        let (bytes, copy) = encode_all(
+            &[egui::Event::Copy],
+            TermMode::NONE,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        );
+        assert!(bytes.is_empty());
+        assert!(copy);
+    }
+
+    #[test]
+    fn ctrl_v_is_literal_and_shift_v_pastes() {
+        let (bytes, _) = encode_all(
+            &[egui::Event::Paste("x".into())],
+            TermMode::NONE,
+            Modifiers::CTRL,
+        );
+        assert_eq!(bytes, b"\x16");
+
+        let (bytes, _) = encode_all(
+            &[egui::Event::Paste("x".into())],
+            TermMode::BRACKETED_PASTE,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        );
+        assert_eq!(bytes, b"\x1b[200~x\x1b[201~");
+    }
+
+    #[test]
+    fn mouse_uses_sgr_when_enabled_and_x10_otherwise() {
+        assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, true), b"\x1b[<0;1;1M");
+        assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, false), b"\x1b[<0;1;1m");
+        assert_eq!(mouse_bytes(TermMode::NONE, 0, 1, 2, true), b"\x1b[M\x20\x22\x23");
     }
 }
 

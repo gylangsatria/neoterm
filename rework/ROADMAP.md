@@ -155,10 +155,19 @@ Tugas pendukung M0 (kecil, wajib):
    (program nyata lewat PTY). Bukti: `htop` render penuh di alt-screen, `vi`
    menerima input dan menulis file. **Belum**: `tmux` (tidak terpasang) dan
    `vttest` (interaktif, diganti corpus in-crate).
-4. ~~Renderer `egui` di atas `Screen` + input keyboard.~~ **Selesai** (belum commit):
+4. ~~Renderer `egui` di atas `Screen` + input keyboard.~~ **Selesai**:
    `--window` menggambar per-run (fg/bg/underline/strike/inverse), cursor, wheel
    (scrollback atau panah di alt-screen), resize → `pty.resize`, encoder keyboard
    (Ctrl/Alt, arrow app-mode, F1–F12). Verifikasi visual lewat `NEOTERM_SNAPSHOT`
    (PPM) tanpa screenshot tool host: `htop` tampil penuh, CJK via fontconfig.
-   **Belum**: mouse (selection/klik/link), copy-paste, search, scrollbar.
-5. Berikutnya: mouse + seleksi + clipboard, lalu `tmux`/`vttest` saat paketnya ada.
+5. ~~Mouse + seleksi + clipboard.~~ **Selesai**:
+   - seleksi drag (`Selection::Simple` di engine, highlight overlay, rentang
+     dipetakan balik ke scrollback), `Ctrl+Shift+C` menyalin.
+   - `Ctrl+C`/`Ctrl+V` tanpa Shift tetap milik terminal (SIGINT / literal 0x16),
+     karena `egui-winit` menerjemahkan Ctrl+C/X/V jadi event clipboard lebih dulu;
+     Shift paste mengikuti mode bracketed paste.
+   - mouse reporting SGR + fallback X10 (klik, drag, wheel 64/65) saat program
+     meminta `MOUSE_MODE`; tanpa itu wheel jadi scrollback/panah.
+   **Belum**: word/line select, shift-click, autoscroll saat drag ke luar jendela,
+   link klik, search, scrollbar, pilih-primary (middle-click paste).
+6. Berikutnya: scrollbar + search, lalu `tmux`/`vttest` saat paketnya ada.

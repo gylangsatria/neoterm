@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -138,6 +139,45 @@ impl Screen {
 
         let line = self.line(row);
         (0..self.columns).map(|col| grid[line][Column(col)].c).collect()
+    }
+
+    /// Titik grid untuk (row, col) viewport; baris negatif = scrollback.
+    fn point(&self, row: usize, col: usize) -> Point {
+        Point::new(self.line(row), Column(col))
+    }
+
+    pub fn selection_start(&mut self, row: usize, col: usize, ty: SelectionType) {
+        let point = self.point(row, col);
+        self.term.selection = Some(Selection::new(ty, point, Side::Left));
+    }
+
+    pub fn selection_update(&mut self, row: usize, col: usize) {
+        let point = self.point(row, col);
+        if let Some(selection) = self.term.selection.as_mut() {
+            selection.update(point, Side::Right);
+        }
+    }
+
+    pub fn selection_clear(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    /// Rentang seleksi di koordinat viewport: (baris awal, kolom awal, baris
+    /// akhir, kolom akhir). `None` kalau tidak ada seleksi atau seluruhnya di
+    /// luar grid.
+    pub fn selection_rows(&self) -> Option<(i32, usize, i32, usize)> {
+        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        let offset = self.term.grid().display_offset() as i32;
+        Some((
+            range.start.line.0 + offset,
+            range.start.column.0,
+            range.end.line.0 + offset,
+            range.end.column.0,
+        ))
     }
 
     /// State yang bisa di-assert: header + isi layar.
@@ -280,5 +320,32 @@ mod tests {
         assert_eq!(s.cell(0, 0).c, 'Z');
         assert!(s.cell(0, 0).flags.contains(Flags::BOLD));
         assert!(s.cell(0, 0).flags.contains(Flags::UNDERLINE));
+    }
+
+    #[test]
+    fn selection_copies_the_dragged_cells() {
+        let mut s = Screen::new(12, 3, 100);
+        s.feed(b"hello world");
+        s.selection_start(0, 6, SelectionType::Simple);
+        s.selection_update(0, 10);
+        assert_eq!(s.selection_text().as_deref(), Some("world"));
+        // Kolom akhir inklusif, jadi 6..=10.
+        assert_eq!(s.selection_rows(), Some((0, 6, 0, 10)));
+        s.selection_clear();
+        assert_eq!(s.selection_text(), None);
+        assert_eq!(s.selection_rows(), None);
+    }
+
+    #[test]
+    fn selection_rows_are_in_viewport_coordinates() {
+        let mut s = Screen::new(5, 3, 100);
+        for i in 0..10 {
+            s.feed(format!("L{i}\r\n").as_bytes());
+        }
+        s.scroll(2);
+        s.selection_start(0, 0, SelectionType::Simple);
+        s.selection_update(0, 1);
+        // Baris grid -2 (scrollback) tampil di baris viewport 0.
+        assert_eq!(s.selection_rows(), Some((0, 0, 0, 1)));
     }
 }

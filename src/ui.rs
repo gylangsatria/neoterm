@@ -14,16 +14,10 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2,
 };
 
-use crate::pty::LocalSession;
+use crate::session::Session;
 use crate::term::Screen;
 
-pub fn run(
-    program: &str,
-    args: &[String],
-    columns: u16,
-    rows: u16,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let session = LocalSession::spawn(program, args, columns, rows)?;
+pub fn run(session: Box<dyn Session>) -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("neoterm")
@@ -76,7 +70,7 @@ fn find_color() -> Color32 {
 }
 
 struct TermApp {
-    session: LocalSession,
+    session: Box<dyn Session>,
     screen: Arc<Mutex<Screen>>,
     font: FontId,
     palette: Palette,
@@ -109,7 +103,7 @@ struct Style {
 }
 
 impl TermApp {
-    fn new(session: LocalSession, cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(session: Box<dyn Session>, cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         install_system_fallback(&cc.egui_ctx);
         Self {

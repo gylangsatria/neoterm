@@ -195,4 +195,13 @@ Supporting M0 tasks (small, mandatory):
      frame while the selection sticks to the edge row.
    - OSC 8 hyperlinks: pointer turns into a hand over the cell, tooltip shows the
      URI, `Ctrl+click` opens it with `xdg-open`.
-8. Next: `tmux`/`vttest` once the packages are available, then M2 (SSH + jump hosts).
+8. ~~M2 (SSH + jump hosts), first pass.~~ **Done (russh 0.65)**:
+   `Session` trait + `SshSession` with password/key/agent auth, PTY, resize, exec,
+   chained `--jump` via `direct-tcpip`, keepalive, `~/.ssh/known_hosts`
+   verification (`--accept-any-key` to bypass). Evidence: `tests/ssh.rs` runs an
+   in-process russh server (no external `sshd` in this env): shell roundtrip,
+   resize → `window_change`, exec, auth failure, publickey file, 1-hop jump, host
+   key learn/change-reject, plus `--ssh ... --dump` through the real binary.
+   **Missing**: reconnect, agent forwarding (only agent *auth*), `ProxyCommand`,
+   zlib at runtime (compiled in), passphrase-protected keys.
+9. Next: `tmux`/`vttest` once the packages are available.

@@ -134,6 +134,24 @@ impl LocalSession {
     }
 }
 
+impl crate::session::Session for LocalSession {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        LocalSession::write(self, bytes)
+    }
+
+    fn resize(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>> {
+        LocalSession::resize(self, columns, rows)
+    }
+
+    fn screen(&self) -> Arc<Mutex<Screen>> {
+        LocalSession::screen(self)
+    }
+
+    fn poll_exit(&mut self) -> bool {
+        LocalSession::poll_exit(self)
+    }
+}
+
 impl Drop for LocalSession {
     fn drop(&mut self) {
         self.stop();

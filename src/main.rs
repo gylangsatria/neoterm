@@ -74,7 +74,7 @@ fn usage() {
          neoterm --sftp [user@]host[:port] [--ls PATH | --get REMOTE LOCAL | --put LOCAL REMOTE]\n  \
          neoterm --statusbar [--file CONFIG] [--cols N] [--rows N] [--json]\n  \
          neoterm --theme [NAME] [--list] | --menu [ACTION] [--file CONFIG]\n  \
-         tambahkan --lock ke --window/--ssh untuk layar kunci (master password)"
+         add --lock to --window/--ssh for the lock screen (master password)"
     );
 }
 

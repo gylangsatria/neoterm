@@ -31,6 +31,10 @@ fn cli_lists_menu_and_runs_an_action() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Session"), "out:\n{stdout}");
     assert!(stdout.contains("New Session = Terminal.NewSession"), "out:\n{stdout}");
+    // Own labels replace the dossier ones (no WindTerm branding, no JS body as a label).
+    assert!(stdout.contains("About NeoTerm = Help.About"), "out:\n{stdout}");
+    assert!(!stdout.contains("WindTerm"), "brand leak:\n{stdout}");
+    assert!(!stdout.contains("() =>"), "JS body leaked as a label:\n{stdout}");
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
         .args(["--menu", "Application.ThemeList"])

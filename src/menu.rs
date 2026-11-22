@@ -121,8 +121,20 @@ fn build(label: String, entries: Vec<Entry>, registry: &Registry) -> Menu {
     Menu { label, entries: items }
 }
 
+/// Labels owned by NeoTerm; the dossier text is skipped here (brand, JS body or an unknown id).
+const LABEL_OVERRIDES: &[(&str, &str)] = &[
+    ("Help.About", "About NeoTerm"),
+    ("Application.ThemeList", "Theme List"),
+    ("Editor.Copy", "Copy"),
+    ("Editor.Paste", "Paste"),
+    ("Window.FullScreen", "Full Screen"),
+];
+
 /// Action label from the dossier `text`, without Qt's `&` accelerator marker.
 fn entry_label(action: &str, registry: &Registry) -> String {
+    if let Some((_, label)) = LABEL_OVERRIDES.iter().find(|(id, _)| *id == action) {
+        return (*label).to_owned();
+    }
     match registry.actions.get(action) {
         Some(meta) => clean(&meta.text),
         None => action.to_owned(),
@@ -169,6 +181,20 @@ mod tests {
             item,
             Item::Action { label, id } if id.is_empty() && label.starts_with('<')
         )));
+    }
+
+    #[test]
+    fn own_labels_win_over_the_dossier_text() {
+        let bar = menubar();
+        let help = &bar.menus()[4].entries;
+        assert!(
+            help.iter().any(|item| matches!(
+                item,
+                Item::Action { label, id } if label == "About NeoTerm" && id == "Help.About"
+            )),
+            "Help.About must not show the dossier brand text: {help:?}"
+        );
+        assert!(!format!("{:?}", bar.menus()).contains("WindTerm"), "brand leak in menu labels");
     }
 
     #[test]

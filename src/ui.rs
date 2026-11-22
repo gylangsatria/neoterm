@@ -139,9 +139,11 @@ enum MenuCommand {
     CloseTab,
     Copy,
     Paste,
+    SelectAll,
     FullScreen(bool),
     Theme(String),
     Palette,
+    About,
     Quit,
     Script(String),
 }
@@ -157,12 +159,20 @@ fn menubar_of(engine: &Engine) -> Option<Menubar> {
     }
 }
 
+/// True when the label is the placeholder `<name>` produced for an unmapped `CommandBar`.
+fn is_command_bar(label: &str, name: &str) -> bool {
+    label == format!("<{name}>")
+}
+
 fn selection_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80)
 }
 
 /// Width of the scrollbar strip on the right edge.
 const SCROLLBAR_WIDTH: f32 = 8.0;
+
+/// Project homepage; shown in Help -> About and used by the appdata file.
+const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
 
 fn find_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0xd0, 0x90, 0x20, 0xa0)
@@ -200,6 +210,8 @@ struct TermApp {
     /// Command palette (Ctrl+Shift+P): open flag + filter query.
     palette_open: bool,
     palette_query: String,
+    /// About window (Help -> About NeoTerm): open flag.
+    about_open: bool,
     snapshot: Option<Snapshot>,
     /// Find bar (Ctrl+Shift+F): `find_open` holds keyboard input, `find_range` is the match.
     find_open: bool,
@@ -314,10 +326,16 @@ impl TermApp {
                     ui.menu_button(label, |ui| self.menu_items(ui, &entries, command));
                 }
                 // An entry without a mapped action shows disabled, never hidden.
-                Item::Action { label, id } if id.is_empty() && label == "<commandPalette>" => {
+                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "commandPalette") => {
                     if ui.button("Command palette…").clicked() {
                         ui.close();
                         *command = Some(MenuCommand::Palette);
+                    }
+                }
+                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "selectAll") => {
+                    if ui.button("Select all").clicked() {
+                        ui.close();
+                        *command = Some(MenuCommand::SelectAll);
                     }
                 }
                 Item::Action { label, id } if id.is_empty() => {
@@ -352,8 +370,12 @@ impl TermApp {
             "Window.Close" => Some(MenuCommand::CloseTab),
             "Editor.Copy" => Some(MenuCommand::Copy),
             "Editor.Paste" => Some(MenuCommand::Paste),
+            "Editor.SelectAll" | "Terminal.SelectAll" => Some(MenuCommand::SelectAll),
+            "Help.About" => Some(MenuCommand::About),
             "Application.Exit" => Some(MenuCommand::Quit),
-            _ if id.starts_with("Window.FullScreen") => Some(MenuCommand::FullScreen(self.fullscreen)),
+            _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
+                Some(MenuCommand::FullScreen(self.fullscreen))
+            }
             _ => None,
         };
         local.unwrap_or_else(|| MenuCommand::Script(id.to_owned()))
@@ -396,6 +418,16 @@ impl TermApp {
                 self.palette_open = true;
                 self.palette_query.clear();
             }
+            MenuCommand::SelectAll => {
+                let (rows, columns) = {
+                    let screen = self.screen();
+                    (screen.screen_lines(), screen.columns())
+                };
+                let mut screen = self.screen();
+                screen.selection_start(0, 0, SelectionType::Lines);
+                screen.selection_update(rows.saturating_sub(1), columns.saturating_sub(1));
+            }
+            MenuCommand::About => self.about_open = true,
             MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             MenuCommand::Script(id) => self.run_script(&id),
         }
@@ -474,6 +506,29 @@ impl TermApp {
         }
     }
 
+
+    /// About window: name + version + the project homepage link.
+    fn about(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        let mut escape = false;
+        egui::Window::new("About NeoTerm")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("NeoTerm").heading());
+                ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("GPU terminal emulator with SSH, SFTP, telnet and a scriptable statusbar.");
+                ui.separator();
+                if ui.link(HOMEPAGE).clicked() {
+                    open_link(HOMEPAGE);
+                }
+                ui.label("MIT license");
+                escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            });
+        self.about_open = open && !escape;
+    }
 
     /// Tab bar: pick a tab, close per tab, open a new one (Ctrl+Shift+T).
     fn tab_bar(&mut self, ctx: &egui::Context) {
@@ -676,6 +731,7 @@ impl TermApp {
             fullscreen: false,
             palette_open: false,
             palette_query: String::new(),
+            about_open: false,
             snapshot: std::env::var("NEOTERM_SNAPSHOT").ok().map(|path| Snapshot {
                 path,
                 frames: 0,
@@ -870,6 +926,9 @@ impl eframe::App for TermApp {
         }
         if self.palette_open {
             self.palette(ctx);
+        }
+        if self.about_open {
+            self.about(ctx);
         }
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.

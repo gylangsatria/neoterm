@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NeoTerm
+GenericName=Terminal Emulator
+Comment=GPU terminal emulator with SSH, SFTP, telnet and a scriptable statusbar
+Exec=neoterm %U
+Icon=neoterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;ssh;sftp;telnet;pty;
+StartupNotify=true
+StartupWMClass=neoterm

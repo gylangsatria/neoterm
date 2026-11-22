@@ -1,7 +1,4 @@
-//! Sesi lokal lewat PTY: reader thread → `Screen`, writer untuk input.
-//!
-//! Ini jalur yang sama yang nanti dipakai renderer GUI, dipakai sekarang untuk
-//! `--record` (menjalankan `vi`/`htop` nyata tanpa GUI).
+//! Local PTY session: reader thread -> `Screen`, writer for input (`--record`).
 
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -60,7 +57,7 @@ impl LocalSession {
                             screen.feed(&buf[..n]);
                             screen.events().take_replies()
                         };
-                        // Jawaban DA/DSR harus kembali ke program.
+                        // DA/DSR replies must go back to the program.
                         if !replies.is_empty() {
                             let _ = replies_out.lock().unwrap().write_all(&replies);
                         }
@@ -97,7 +94,7 @@ impl LocalSession {
         Arc::clone(self.screen.as_ref().expect("screen sudah diambil"))
     }
 
-    /// Tunggu proses selesai; `false` kalau timeout.
+    /// Wait for the process; `false` on timeout.
     pub fn wait(&mut self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -109,12 +106,12 @@ impl LocalSession {
         false
     }
 
-    /// Cek proses tanpa memblokir (dipakai renderer per frame).
+    /// Check the process without blocking (renderer calls this every frame).
     pub fn poll_exit(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
-    /// Ambil grid akhir. Proses dimatikan kalau masih hidup.
+    /// Take the final grid, killing the process if still alive.
     pub fn into_screen(mut self) -> Screen {
         self.stop();
         let screen = self.screen.take().expect("screen sudah diambil");

@@ -1,10 +1,17 @@
-#![allow(dead_code)] // ponytail: sebagian API dipakai test + renderer GUI, bukan CLI
+#![allow(dead_code)] // ponytail: part of this API serves tests + the GUI renderer, not the CLI
 
 use neoterm::data;
 use neoterm::pty;
+use neoterm::script;
 use neoterm::session::Session;
+use neoterm::session::store::{Profile, StoredSession};
+use neoterm::sftp;
 use neoterm::ssh;
+use neoterm::menu;
+use neoterm::statusbar;
+use neoterm::telnet;
 use neoterm::term;
+use neoterm::theme;
 use neoterm::ui;
 
 use std::path::PathBuf;
@@ -24,6 +31,10 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
+        Some("--version") | Some("-V") => {
+            println!("neoterm {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
         Some("--dump") => {
             let registry = data::Registry::bundled()?;
             println!("{} actions / {} options", registry.actions.len(), registry.options.len());
@@ -31,8 +42,15 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Some("--replay") => replay(&args[1..]),
         Some("--record") => record(&args[1..]),
-        Some("--window") => window(&args[1..]),
-        Some("--ssh") => ssh(&args[1..]),
+        Some("--window") => window(&args[1..], args.iter().any(|a| a == "--lock")),
+        Some("--ssh") => ssh(&args[1..], args.iter().any(|a| a == "--lock")),
+        Some("--profile") => profile_(&args[1..]),
+        Some("--script") => script_(&args[1..]),
+        Some("--sftp") => sftp_(&args[1..]),
+        Some("--statusbar") => statusbar_(&args[1..]),
+        Some("--telnet") => telnet_(&args[1..]),
+        Some("--theme") => theme_(&args[1..]),
+        Some("--menu") => menu_(&args[1..]),
         _ => {
             usage();
             Ok(ExitCode::from(2))
@@ -43,12 +61,20 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn usage() {
     eprintln!(
         "usage:\n  \
+         neoterm --version\n  \
          neoterm --dump\n  \
          neoterm --replay <file> [--cols N] [--rows N] [--history N]\n  \
          neoterm --record [--input <file>] [--timeout MS] [--cols N] [--rows N] -- <cmd> [args...]\n  \
          neoterm --window -- <cmd> [args...]\n  \
          neoterm --ssh [user@]host[:port] [--jump spec]... [--user u] [--key f] [--password p]\n  \
-         neoterm --ssh host --command 'uptime' --dump [--timeout MS] [--accept-any-key]"
+         neoterm --ssh host --command 'uptime' --dump [--timeout MS] [--accept-any-key]\n  \
+         neoterm --profile [NAME=$NEOTERM_PROFILE|default] [--save] [--password P] [--master-password P] [--list]\n  \
+         neoterm --telnet host[:port] [--cols N] [--rows N] [--timeout MS] [--dump]\n  \
+         neoterm --script [--action ID | --keymap KEYS | --eval JS]\n  \
+         neoterm --sftp [user@]host[:port] [--ls PATH | --get REMOTE LOCAL | --put LOCAL REMOTE]\n  \
+         neoterm --statusbar [--file CONFIG] [--cols N] [--rows N] [--json]\n  \
+         neoterm --theme [NAME] [--list] | --menu [ACTION] [--file CONFIG]\n  \
+         tambahkan --lock ke --window/--ssh untuk layar kunci (master password)"
     );
 }
 
@@ -58,6 +84,8 @@ struct Options {
     history: usize,
     input: Option<PathBuf>,
     timeout: Duration,
+    /// Accepted here so it does not land in `rest` (as a "program") for `--window --lock`.
+    lock: bool,
     rest: Vec<String>,
 }
 
@@ -69,6 +97,7 @@ impl Default for Options {
             history: 10_000,
             input: None,
             timeout: Duration::from_millis(3_000),
+            lock: false,
             rest: Vec::new(),
         }
     }
@@ -97,6 +126,7 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn std::error::Error>> {
                 opts.timeout = Duration::from_millis(take(args, &mut i, "--timeout")?.parse()?)
             }
             "--input" => opts.input = Some(take(args, &mut i, "--input")?.into()),
+            "--lock" => opts.lock = true,
             other => opts.rest.push(other.to_owned()),
         }
         i += 1;
@@ -118,8 +148,7 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (program, program_args) = opts.rest.split_first().ok_or("--record butuh command")?;
     let mut session = pty::LocalSession::spawn(program, program_args, opts.columns, opts.rows)?;
 
-    // ponytail: input dikirim setelah jeda tetap, bukan menunggu prompt.
-    // Ganti dengan expect/prompt-detection kalau sudah ada di session model.
+    // ponytail: input is sent after a fixed delay; switch to prompt detection if needed.
     std::thread::sleep(Duration::from_millis(300));
     if let Some(path) = &opts.input {
         session.write(&std::fs::read(path)?)?;
@@ -131,8 +160,8 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Buka window GUI; tanpa command pakai shell login ($SHELL).
-fn window(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+/// Open the GUI window; without a command it uses the login shell ($SHELL).
+fn window(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = parse(args)?;
     let mut rest = opts.rest;
     let program = if rest.is_empty() {
@@ -141,12 +170,267 @@ fn window(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         rest.remove(0)
     };
     let session = pty::LocalSession::spawn(&program, &rest, opts.columns, opts.rows)?;
-    ui::run(Box::new(session))?;
+    // Ctrl+Shift+T: a new shell with the same program (no credentials needed).
+    let (spawn_program, spawn_args) = (program.clone(), rest.clone());
+    let (columns, rows) = (opts.columns, opts.rows);
+    let spawn: ui::Spawn = Box::new(move || {
+        pty::LocalSession::spawn(&spawn_program, &spawn_args, columns, rows)
+            .map(|session| Box::new(session) as Box<dyn Session>)
+            .map_err(|error| error.to_string())
+    });
+    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn))?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// `--ssh host[:port][@user]`; `--dump` = sekali jalan ke stdout, tanpa GUI.
-fn ssh(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+/// Profile + lock screen password; from env, never argv (argv leaks through `ps`).
+fn lock_screen(lock: bool) -> Option<(Profile, String)> {
+    if !lock {
+        return None;
+    }
+    let password = std::env::var("NEOTERM_MASTER_PASSWORD").ok()?;
+    Some((Profile::open(profile_name()), password))
+}
+
+/// Active profile name: `$NEOTERM_PROFILE`, default `default`.
+fn profile_name() -> String {
+    std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned())
+}
+
+/// `--profile`: save/list sessions + manage the master password (no GUI).
+fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut name = profile_name();
+    let mut save = None;
+    let mut list = false;
+    let mut master = None;
+    let mut password = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--save" => save = Some(take(args, &mut i, "--save")?),
+            "--master-password" => master = Some(take(args, &mut i, "--master-password")?),
+            "--password" => password = Some(take(args, &mut i, "--password")?),
+            "--list" => list = true,
+            other => name = other.to_owned(),
+        }
+        i += 1;
+    }
+    let profile = Profile::open(name);
+    if let Some(master) = &master {
+        profile.set_master_password(master)?;
+        println!("master password diset untuk profil {}", profile.name);
+    }
+    if let Some(session) = &save {
+        let endpoint = parse_one_endpoint(session)?;
+        let mut sessions = profile.load_sessions()?;
+        let mut stored = StoredSession::from_endpoint(&endpoint);
+        stored.password = password.clone().unwrap_or_default();
+        // Sealing needs the master password: from `--master-password` or env (no `ps` leak).
+        if !stored.password.is_empty() {
+            let key = master.clone().or_else(|| std::env::var("NEOTERM_MASTER_PASSWORD").ok());
+            match &key {
+                Some(key) => profile.seal_secrets(std::slice::from_mut(&mut stored), key)?,
+                None => eprintln!("neoterm: password tidak disimpan tanpa master password"),
+            }
+        }
+        sessions.push(stored);
+        profile.save_sessions(&sessions)?;
+    }
+    if list || save.is_some() || master.is_some() {
+        for session in profile.load_sessions()? {
+            println!("{}\t{}\t{}@{}:{}", session.uuid, session.label, session.user, session.target, session.port);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("profil {}", profile.name);
+    println!("master password: {}", if profile.has_master_password() { "set" } else { "belum" });
+    for session in profile.load_sessions()? {
+        println!("{}\t{}\t{}@{}:{}", session.uuid, session.label, session.user, session.target, session.port);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `[user@]host[:port]` without CLI flags; default agent auth.
+fn parse_one_endpoint(spec: &str) -> Result<ssh::Endpoint, Box<dyn std::error::Error>> {
+    let dummy = ["dummy".to_owned()];
+    let defaults = SshOptions::parse(&dummy)?;
+    parse_endpoint(spec, &defaults)
+}
+
+/// `--script`: run a dossier action/keymap/JS through the M4 engine.
+fn script_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut eval = None;
+    let mut action = None;
+    let mut keymap = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--eval" => eval = Some(take(args, &mut i, "--eval")?),
+            "--action" => action = Some(take(args, &mut i, "--action")?),
+            "--keymap" => keymap = Some(take(args, &mut i, "--keymap")?),
+            other => action = Some(other.to_owned()),
+        }
+        i += 1;
+    }
+    let registry = data::Registry::bundled()?;
+    if eval.is_none() && action.is_none() && keymap.is_none() {
+        println!("{} objek script (docs/03)", registry.script_roots().len());
+        for root in registry.script_roots() {
+            println!("  {root} ({} member)", registry.script_api[&root].len());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let engine = script::Engine::new(registry, &script::Host::default())?;
+    let output = if let Some(source) = eval {
+        engine.eval(&source)?
+    } else if let Some(keys) = keymap {
+        engine.run_keymap(&keys)?.unwrap_or_default()
+    } else {
+        engine.run_action(action.as_deref().expect("action sudah diperiksa"))?
+    };
+    println!("{output}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--statusbar`: render the M6 status line from the script config + a host snapshot.
+fn statusbar_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut file = None;
+    let mut host = script::Host { columns: 80, rows: 24, ..script::Host::default() };
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => file = Some(take(args, &mut i, "--file")?),
+            "--cols" => host.columns = take(args, &mut i, "--cols")?.parse()?,
+            "--rows" => host.rows = take(args, &mut i, "--rows")?.parse()?,
+            "--mode" => host.key_mode = take(args, &mut i, "--mode")?,
+            "--protocol" => host.protocol = take(args, &mut i, "--protocol")?,
+            "--json" => json = true,
+            other => return Err(format!("opsi --statusbar tidak dikenal: {other}").into()),
+        }
+        i += 1;
+    }
+    let registry = data::Registry::bundled()?;
+    let bar = match file {
+        Some(path) => statusbar::Statusbar::new(&std::fs::read_to_string(path)?, registry, &host)?,
+        None => statusbar::Statusbar::bundled(registry, &host)?,
+    };
+    let buttons = bar.render(&host)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&buttons)?);
+    } else {
+        println!("{}", statusbar::text_of(&buttons));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+
+/// `--sftp` options (no jump; a single host).
+struct SftpOptions {
+    target: String,
+    user: String,
+    port: u16,
+    password: Option<String>,
+    key: Option<String>,
+    accept_any_key: bool,
+    command: SftpCommand,
+}
+
+enum SftpCommand {
+    Ls(String),
+    Get(String, PathBuf),
+    Put(PathBuf, String),
+}
+
+impl SftpOptions {
+    fn parse(args: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut opts = Self {
+            target: String::new(),
+            user: std::env::var("USER").unwrap_or_else(|_| "root".to_owned()),
+            port: 22,
+            password: None,
+            key: None,
+            accept_any_key: false,
+            command: SftpCommand::Ls(".".to_owned()),
+        };
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--user" => opts.user = take(args, &mut i, "--user")?,
+                "--port" => opts.port = take(args, &mut i, "--port")?.parse()?,
+                "--password" => opts.password = Some(take(args, &mut i, "--password")?),
+                "--key" => opts.key = Some(take(args, &mut i, "--key")?),
+                "--accept-any-key" => opts.accept_any_key = true,
+                "--ls" => opts.command = SftpCommand::Ls(take(args, &mut i, "--ls")?),
+                "--get" => {
+                    let remote = take(args, &mut i, "--get")?;
+                    opts.command = SftpCommand::Get(remote.clone(), take(args, &mut i, "--get")?.into());
+                }
+                "--put" => {
+                    let local = take(args, &mut i, "--put")?.into();
+                    opts.command = SftpCommand::Put(local, take(args, &mut i, "--put")?);
+                }
+                other => opts.target = other.to_owned(),
+            }
+            i += 1;
+        }
+        if opts.target.is_empty() {
+            return Err("--sftp butuh host".into());
+        }
+        Ok(opts)
+    }
+
+    fn endpoint(&self) -> ssh::Endpoint {
+        let auth = if let Some(password) = &self.password {
+            ssh::Auth::Password(password.clone())
+        } else if let Some(key) = &self.key {
+            ssh::Auth::KeyFile(key.clone())
+        } else {
+            ssh::Auth::Agent
+        };
+        ssh::Endpoint { host: self.target.clone(), port: self.port, user: self.user.clone(), auth }
+    }
+}
+
+/// `--sftp host --ls / --get / --put`; exercises the SFTP client without a GUI.
+fn sftp_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let opts = SftpOptions::parse(args)?;
+    let config = ssh::SshConfig {
+        host_keys: if opts.accept_any_key {
+            ssh::HostKeys::AcceptAny
+        } else {
+            ssh::HostKeys::default()
+        },
+        ..ssh::SshConfig::default()
+    };
+    let client = sftp::Sftp::connect(&opts.endpoint(), &config)?;
+    // `ls` is not a transfer: print and exit.
+    if let SftpCommand::Ls(path) = &opts.command {
+        for entry in client.list(path)? {
+            let kind = if entry.dir { "d" } else { "-" };
+            println!("{kind}{:04o} {:>10} {}", entry.mode, entry.size, entry.name);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let transfer = match &opts.command {
+        SftpCommand::Get(remote, local) => {
+            sftp::Xfer { op: sftp::Op::Download, local: local.clone(), remote: remote.clone() }
+        }
+        SftpCommand::Put(local, remote) => {
+            sftp::Xfer { op: sftp::Op::Upload, local: local.clone(), remote: remote.clone() }
+        }
+        SftpCommand::Ls(_) => unreachable!("ls sudah ditangani"),
+    };
+    for result in sftp::run_queue(&client, &[transfer]) {
+        match result {
+            Ok(bytes) => println!("{bytes} bytes"),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--ssh host[:port][@user]`; `--dump` runs once to stdout, no GUI.
+fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = SshOptions::parse(args)?;
     let target = parse_endpoint(&opts.target, &opts)?;
     let jumps: Vec<ssh::Endpoint> = opts
@@ -167,7 +451,8 @@ fn ssh(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut session = ssh::SshSession::connect(&jumps, &target, opts.columns, opts.rows, &config)?;
 
     if !opts.dump {
-        ui::run(Box::new(session))?;
+        // No `spawn`: SSH reconnect needs credentials, so the tab bar `+` is disabled.
+        ui::run(Box::new(session), lock_screen(lock), "SSH", None)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(path) = &opts.input {
@@ -180,7 +465,7 @@ fn ssh(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `[user@]host[:port]`; field lain (key/password) diwarisi dari flag CLI.
+/// `[user@]host[:port]`; other fields (key/password) are inherited from CLI flags.
 fn parse_endpoint(
     spec: &str,
     opts: &SshOptions,
@@ -253,6 +538,8 @@ impl SshOptions {
                 }
                 "--dump" => opts.dump = true,
                 "--accept-any-key" => opts.accept_any_key = true,
+                // Re-read from argv in `run()`; here it just must not count as the target.
+                "--lock" => {}
                 other => opts.target = other.to_owned(),
             }
             i += 1;
@@ -262,4 +549,103 @@ impl SshOptions {
         }
         Ok(opts)
     }
+}
+
+/// `--telnet host[:port]`: a telnet session (RFC 854 subset) without SSH/PTY.
+fn telnet_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let opts = parse(args)?;
+    let spec = opts.rest.first().ok_or("--telnet butuh host[:port]")?;
+    let (host, port) = match spec.rsplit_once(':') {
+        Some((host, port)) => (host.to_owned(), port.parse()?),
+        None => (spec.clone(), 23),
+    };
+    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_owned());
+    let session = telnet::TelnetSession::connect(&host, port, opts.columns, opts.rows, &term)?;
+    if !args.iter().any(|arg| arg == "--dump") {
+        // No `spawn`: telnet needs a host, so the tab bar `+` is disabled.
+        ui::run(Box::new(session), lock_screen(opts.lock), "Telnet", None)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    std::thread::sleep(opts.timeout);
+    let screen = session.screen();
+    println!("{}", screen.lock().unwrap().dump());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--theme [NAME] [--list]`: list themes or print their colors (no GUI).
+fn theme_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let list = args.iter().any(|arg| arg == "--list");
+    let name = args.iter().find(|arg| !arg.starts_with("--"));
+    if list || name.is_none() {
+        for name in theme::Theme::names() {
+            println!("{name}");
+        }
+        if list {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    let name = name.cloned().unwrap_or_else(|| "dige-black".to_owned());
+    let theme = theme::Theme::load(&name)?;
+    println!("tema {}", theme.name);
+    println!("background {}", theme.style.background);
+    println!("foreground {}", theme.style.foreground);
+    println!("cursor {}", theme.style.cursor);
+    println!("selection {}", theme.style.selection);
+    println!("ansi {}", theme.ansi.join(" "));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--menu [ID] [--file CONFIG]`: print the menu or run a single action.
+fn menu_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut action = None;
+    let mut file = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => file = Some(take(args, &mut i, "--file")?),
+            "--action" => action = Some(take(args, &mut i, "--action")?),
+            other => action = Some(other.to_owned()),
+        }
+        i += 1;
+    }
+    let registry = data::Registry::bundled()?;
+    let menubar = match &file {
+        Some(path) => menu::Menubar::load(&std::fs::read_to_string(path)?, &registry)?,
+        None => menu::Menubar::bundled(&registry)?,
+    };
+    if let Some(id) = action {
+        // Actions run through the same engine as the GUI (the statusbar is the host).
+        let statusbar = statusbar::Statusbar::bundled(registry, &script::Host::default())?;
+        println!("{}", menu::run_action(statusbar.engine(), &id)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (label, items) in dump_menus(menubar.menus()) {
+        println!("{label}{items}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Menu rows for stdout: two-space indent, an action prints its `id` or `text`.
+fn dump_menus(menus: &[menu::Menu]) -> Vec<(String, String)> {
+    fn walk(menu: &menu::Menu, depth: usize, out: &mut Vec<(String, String)>) {
+        for item in &menu.entries {
+            match item {
+                menu::Item::Separator => out.push(("  ".repeat(depth + 1), "---".to_owned())),
+                menu::Item::Sub(inner) => {
+                    out.push(("  ".repeat(depth), inner.label.clone()));
+                    walk(inner, depth + 1, out);
+                }
+                menu::Item::Action { label, id } => {
+                    let detail = if id.is_empty() { label.clone() } else { format!("{label} = {id}") };
+                    out.push(("  ".repeat(depth + 1), detail));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in menus {
+        out.push((String::new(), menu.label.clone()));
+        walk(menu, 0, &mut out);
+    }
+    out
 }

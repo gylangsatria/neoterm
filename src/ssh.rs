@@ -1,10 +1,4 @@
-//! Sesi SSH (russh 0.65): connect → auth → PTY → shell, plus jump host berantai.
-//!
-//! Engine terminal (`Screen`) sama seperti sesi lokal; yang berbeda hanya
-//! transport. Balasan engine (DA/DSR) dikembalikan ke kanal SSH.
-//!
-//! ponytail: verifikasi host key lewat `known_hosts` (host baru langsung dicatat);
-//! prompt "terima key baru?" dan `~/.ssh/config` belum ada — tambah kalau perlu.
+//! SSH session (russh 0.65): connect -> auth -> PTY -> shell + jump hosts (`known_hosts`).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,9 +23,9 @@ pub struct Endpoint {
 #[derive(Clone)]
 pub enum Auth {
     Password(String),
-    /// Tanpa passphrase; hash RSA diambil dari `best_supported_rsa_hash`.
+    /// No passphrase; the RSA hash comes from `best_supported_rsa_hash`.
     KeyFile(String),
-    /// Semua identitas dari `$SSH_AUTH_SOCK`.
+    /// Every identity comes from `$SSH_AUTH_SOCK`.
     Agent,
 }
 
@@ -44,17 +38,17 @@ impl Endpoint {
 pub struct SshConfig {
     pub term: String,
     pub keepalive: Duration,
-    /// `Some` = exec sekali jalan (tanpa PTY shell interaktif).
+    /// `Some` = one-shot exec (no interactive shell PTY).
     pub command: Option<String>,
     pub host_keys: HostKeys,
 }
 
-/// Cara memverifikasi host key server.
+/// How to verify the server host key.
 #[derive(Clone)]
 pub enum HostKeys {
-    /// Bandingkan dengan `known_hosts`; host baru dicatat, key yang berubah = error.
+    /// Compare against `known_hosts`; new hosts are recorded, changed keys error out.
     KnownHosts(std::path::PathBuf),
-    /// Terima key apa pun. Hanya untuk test atau `--accept-any-key`.
+    /// Accept any key. Only for tests or `--accept-any-key`.
     AcceptAny,
 }
 
@@ -64,7 +58,7 @@ impl Default for HostKeys {
     }
 }
 
-/// `~/.ssh/known_hosts`; tanpa HOME jatuh ke relatif `.ssh/known_hosts`.
+/// `~/.ssh/known_hosts`; without HOME it falls back to relative `.ssh/known_hosts`.
 fn default_known_hosts() -> std::path::PathBuf {
     match std::env::var_os("HOME") {
         Some(home) => std::path::Path::new(&home).join(".ssh/known_hosts"),
@@ -83,8 +77,8 @@ impl Default for SshConfig {
     }
 }
 
-/// Verifikasi host key: host baru dicatat, host yang key-nya berubah ditolak.
-struct Client {
+/// Host key check: new hosts are recorded, changed keys are rejected.
+pub struct Client {
     host: String,
     port: u16,
     keys: HostKeys,
@@ -109,26 +103,35 @@ impl client::Handler for Client {
     }
 }
 
-/// Terima `TcpStream` maupun `ChannelStream` (jalur jump host).
+/// Accept either `TcpStream` or `ChannelStream` (the jump-host path).
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
 
+/// Connect + auth one endpoint (shell & SFTP); ponytail: no jump hop yet.
+pub async fn connect_authenticated(
+    endpoint: &Endpoint,
+    config: &SshConfig,
+) -> Result<Handle<Client>, Box<dyn std::error::Error>> {
+    let stream: Box<dyn Stream> = Box::new(tokio::net::TcpStream::connect(endpoint.address()).await?);
+    SshSession::authenticated(endpoint, stream, config).await
+}
+
 pub struct SshSession {
-    /// Handle untuk `block_on` dari thread GUI; di-drop sebelum `_runtime`.
+    /// Handle for `block_on` from the GUI thread; dropped before `_runtime`.
     runtime: tokio::runtime::Handle,
-    /// Runtime pemilik task pembaca; harus hidup selama sesi.
+    /// Runtime owning the reader task; it must outlive the session.
     _runtime: tokio::runtime::Runtime,
     writer: Arc<ChannelWriteHalf<client::Msg>>,
-    /// Handle lompatan antara harus tetap hidup; drop = tutup koneksi.
+    /// Intermediate jump handles must stay alive; dropping one closes the connection.
     jumps: Vec<Handle<Client>>,
     handle: Handle<Client>,
     screen: Arc<Mutex<Screen>>,
-    /// Di-set oleh task pembaca saat kanal EOF/close.
+    /// Set by the reader task when the channel hits EOF/close.
     closed: Arc<std::sync::atomic::AtomicBool>,
     exited: bool,
 }
 
-/// Bagian sesi yang belum punya runtime; `connect` yang menempelkan runtime-nya.
+/// The part of a session without a runtime; `connect` attaches the runtime.
 struct Parts {
     writer: Arc<ChannelWriteHalf<client::Msg>>,
     jumps: Vec<Handle<Client>>,
@@ -138,7 +141,7 @@ struct Parts {
 }
 
 impl SshSession {
-    /// `jumps` berurutan, lalu `target` sebagai lompatan terakhir.
+    /// `jumps` in order, then `target` as the final hop.
     pub fn connect(
         jumps: &[Endpoint],
         target: &Endpoint,
@@ -180,7 +183,7 @@ impl SshSession {
         let mut handle: Option<Handle<Client>> = None;
         for endpoint in chain {
             if let Some(previous) = handle.take() {
-                // ProxyJump: hop berikutnya lewat direct-tcpip ke endpoint ini.
+                // ProxyJump: the next hop goes through direct-tcpip to this endpoint.
                 let forwarded = previous
                     .channel_open_direct_tcpip(
                         endpoint.host.clone(),
@@ -226,7 +229,7 @@ impl SshSession {
 
 
 impl SshSession {
-    /// Connect + authenticate (tanpa kanal) satu endpoint.
+    /// Connect + authenticate (no channel) one endpoint.
     async fn authenticated(
         endpoint: &Endpoint,
         stream: Box<dyn Stream>,
@@ -246,7 +249,7 @@ impl SshSession {
         Ok(handle)
     }
 
-    /// PTY + shell/exec pada hop terakhir.
+    /// PTY + shell/exec on the last hop.
     async fn shell(
         handle: &Handle<Client>,
         columns: u16,

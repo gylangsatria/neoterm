@@ -1,0 +1,367 @@
+//! M3: profiles, stored sessions and encrypted secrets (PBKDF2 + AES-256-CBC).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use aes::Aes256;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use cbc::{Decryptor, Encryptor};
+use pbkdf2::pbkdf2_hmac;
+use pbkdf2::sha2::Sha256;
+use serde::{Deserialize, Serialize};
+
+type BoxError = Box<dyn std::error::Error>;
+
+/// Master password CPU cost; raise it (e.g. 600k) if it feels too cheap.
+const ITERATIONS: u32 = 100_000;
+
+const AES_KEY_LEN: usize = 32;
+const IV_LEN: usize = 16;
+
+/// One stored session; every field is `default` so older JSON still loads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct StoredSession {
+    pub uuid: String,
+    pub label: String,
+    pub group: String,
+    pub icon: String,
+    pub protocol: String,
+    pub system: String,
+    pub target: String,
+    pub port: u16,
+    pub user: String,
+    pub term: String,
+    pub key: String,
+    /// Plaintext password is a legacy fallback; new sessions seal a blob (see `seal_secrets`).
+    pub password: String,
+}
+
+impl StoredSession {
+    /// Path of this session's encrypted password blob.
+    fn secret_path(&self) -> String {
+        format!("terminal/session.{}.password", self.uuid)
+    }
+}
+
+impl StoredSession {
+    /// Session from the CLI (`--ssh`): the UUID is made now, the rest comes from the endpoint.
+    pub fn from_endpoint(endpoint: &crate::ssh::Endpoint) -> Self {
+        Self {
+            uuid: uuid(),
+            label: format!("{}@{}", endpoint.user, endpoint.host),
+            protocol: "ssh".to_owned(),
+            system: "linux".to_owned(),
+            target: endpoint.host.clone(),
+            port: endpoint.port,
+            user: endpoint.user.clone(),
+            term: "xterm-256color".to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+/// One user profile under `profiles/<name>/`.
+#[derive(Clone)]
+pub struct Profile {
+    pub name: String,
+    pub root: PathBuf,
+}
+
+impl Profile {
+    /// Replace each session `password` with an encrypted blob; needs a master password set.
+    pub fn seal_secrets(&self, sessions: &mut [StoredSession], password: &str) -> Result<(), BoxError> {
+        for session in sessions.iter_mut() {
+            if session.password.is_empty() {
+                continue;
+            }
+            let path = session.secret_path();
+            self.save_secret(&path, password, &session.password)?;
+            // ponytail: only the path lands in JSON, so readers know a password exists without plaintext.
+            session.password = format!("{{cipher}}{path}");
+        }
+        Ok(())
+    }
+
+    /// Write decrypted passwords back into `sessions`; a missing blob or wrong key is skipped.
+    pub fn unseal_secrets(&self, sessions: &mut [StoredSession], password: &str) {
+        for session in sessions.iter_mut() {
+            let Some(path) = session.password.strip_prefix("{cipher}") else {
+                continue;
+            };
+            let path = path.to_owned();
+            if let Ok(plaintext) = self.load_secret(&path, password) {
+                session.password = plaintext;
+            }
+        }
+    }
+}
+
+impl Profile {
+    pub fn open(name: impl Into<String>) -> Self {
+        let name = name.into();
+        let root = profiles_root().join(&name);
+        Self { name, root }
+    }
+
+    fn sessions_path(&self) -> PathBuf {
+        self.root.join("terminal/user.sessions")
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.root.join("user.config")
+    }
+
+    pub fn save_sessions(&self, sessions: &[StoredSession]) -> Result<(), BoxError> {
+        write_json(&self.sessions_path(), sessions)
+    }
+
+    pub fn load_sessions(&self) -> Result<Vec<StoredSession>, BoxError> {
+        read_json(&self.sessions_path())
+    }
+
+    /// Whether this profile has a master password set.
+    pub fn has_master_password(&self) -> bool {
+        let config: BTreeMap<String, serde_json::Value> =
+            read_json(&self.config_path()).unwrap_or_default();
+        config.get("application.masterPassword").and_then(serde_json::Value::as_bool) == Some(true)
+    }
+
+    /// Set the master password: `application.masterPassword` + `fingerprint` + `uuidSalt`.
+    pub fn set_master_password(&self, password: &str) -> Result<(), BoxError> {
+        let salt = random_bytes(IV_LEN);
+        let fingerprint = derive_key(password, &salt);
+        let mut config: BTreeMap<String, serde_json::Value> =
+            read_json(&self.config_path()).unwrap_or_default();
+        config.insert("application.masterPassword".to_owned(), true.into());
+        config.insert("application.uuidSalt".to_owned(), B64.encode(salt).into());
+        config.insert("application.fingerprint".to_owned(), B64.encode(fingerprint).into());
+        write_json(&self.config_path(), &config)
+    }
+
+    /// Verify the master password through the PBKDF2 fingerprint; without one it is always `false`.
+    pub fn verify_master_password(&self, password: &str) -> bool {
+        let Ok(config) = read_json::<BTreeMap<String, serde_json::Value>>(&self.config_path())
+        else {
+            return false;
+        };
+        let (Some(salt), Some(fingerprint)) = (
+            config.get("application.uuidSalt").and_then(serde_json::Value::as_str),
+            config.get("application.fingerprint").and_then(serde_json::Value::as_str),
+        ) else {
+            return false;
+        };
+        let (Ok(salt), Ok(fingerprint)) = (B64.decode(salt), B64.decode(fingerprint)) else {
+            return false;
+        };
+        // Not a constant-time comparison: it only blocks offline guessing.
+        fingerprint == derive_key(password, &salt)
+    }
+
+    /// Write `path` (profile-relative) as `base64(IV || ciphertext)` keyed by the master password.
+    pub fn save_secret(&self, path: &str, password: &str, plaintext: &str) -> Result<(), BoxError> {
+        let key = self.key_for(password);
+        let mut iv = [0u8; IV_LEN];
+        rand::fill(iv.as_mut_slice());
+        let ciphertext = Encryptor::<Aes256>::new(&key.into(), &iv.into())
+            .encrypt_padded_vec::<Pkcs7>(plaintext.as_bytes());
+        let mut blob = iv.to_vec();
+        blob.extend_from_slice(&ciphertext);
+        let path = self.root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, B64.encode(blob))?;
+        Ok(())
+    }
+
+    /// Read + decrypt `path`; a wrong password is an `Err`, never a panic.
+    pub fn load_secret(&self, path: &str, password: &str) -> Result<String, BoxError> {
+        let key = self.key_for(password);
+        let raw = B64.decode(std::fs::read_to_string(self.root.join(path))?.trim())?;
+        if raw.len() <= IV_LEN {
+            return Err("blob rahasia terlalu pendek".into());
+        }
+        let (iv, ciphertext) = raw.split_at(IV_LEN);
+        let iv: [u8; IV_LEN] = iv.try_into()?;
+        let plaintext = Decryptor::<Aes256>::new(&key.into(), &iv.into())
+            .decrypt_padded_vec::<Pkcs7>(ciphertext)
+            .map_err(|_| "master password salah atau data rusak")?;
+        String::from_utf8(plaintext).map_err(Into::into)
+    }
+
+    /// This session's AES key: PBKDF2(password, salt = profile name).
+    fn key_for(&self, password: &str) -> [u8; AES_KEY_LEN] {
+        derive_key(password, self.name.as_bytes())
+    }
+}
+
+/// `~/.wind/profiles`; tests set `Profile.root` so `$HOME` is never touched.
+pub fn profiles_root() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => Path::new(&home).join(".wind/profiles"),
+        None => PathBuf::from(".wind/profiles"),
+    }
+}
+
+/// PBKDF2-HMAC-SHA256 -> 32 bytes.
+fn derive_key(password: &str, salt: &[u8]) -> [u8; AES_KEY_LEN] {
+    let mut key = [0u8; AES_KEY_LEN];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, ITERATIONS, &mut key);
+    key
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    rand::fill(bytes.as_mut_slice());
+    bytes
+}
+
+/// Dependency-free UUID v4: 128 random bits with version/variant bits set.
+pub fn uuid() -> String {
+    let mut bytes = [0u8; 16];
+    rand::fill(bytes.as_mut_slice());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T, BoxError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        // No file yet = default values, not an error.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Atomic write (tmp + rename) so sessions survive a dying process.
+fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), BoxError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Profile in a unique dir; `root` is set explicitly so tests never touch the real `$HOME`.
+    fn profile(name: &str) -> Profile {
+        let root = std::env::temp_dir().join(format!("neoterm-{}", uuid()));
+        Profile { name: name.to_owned(), root: root.join(name) }
+    }
+
+    #[test]
+    fn sessions_roundtrip_through_disk() {
+        let profile = profile("default");
+        assert!(profile.load_sessions().unwrap().is_empty());
+        let session = StoredSession {
+            uuid: uuid(),
+            label: "prod".to_owned(),
+            target: "example.com".to_owned(),
+            port: 22,
+            user: "root".to_owned(),
+            ..StoredSession::default()
+        };
+        profile.save_sessions(std::slice::from_ref(&session)).unwrap();
+        assert_eq!(profile.load_sessions().unwrap(), vec![session]);
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn secret_roundtrip_and_wrong_password_fails() {
+        let profile = profile("default");
+        profile.save_secret("global/greeting", "hunter2", "halo dunia").unwrap();
+        assert_eq!(profile.load_secret("global/greeting", "hunter2").unwrap(), "halo dunia");
+        assert!(profile.load_secret("global/greeting", "salah").is_err());
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn secret_blob_is_iv_plus_ciphertext_blocks() {
+        let profile = profile("default");
+        profile.save_secret("global/greeting", "p", "hello").unwrap();
+        let blob =
+            B64.decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
+                .unwrap();
+        // 16-byte IV + ciphertext in 16-byte blocks.
+        assert!(blob.len() > IV_LEN);
+        assert_eq!((blob.len() - IV_LEN) % 16, 0);
+        // A random IV means the same message yields a different blob.
+        profile.save_secret("global/greeting", "p", "hello").unwrap();
+        let again =
+            B64.decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
+                .unwrap();
+        assert_ne!(blob, again);
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn master_password_is_hashed_not_stored() {
+        let profile = profile("default");
+        assert!(!profile.has_master_password());
+        profile.set_master_password("hunter2").unwrap();
+        assert!(profile.has_master_password());
+        let raw = std::fs::read_to_string(profile.root.join("user.config")).unwrap();
+        assert!(!raw.contains("hunter2"), "password polos tidak boleh tertulis: {raw}");
+        assert!(profile.verify_master_password("hunter2"));
+        assert!(!profile.verify_master_password("salah"));
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn session_password_is_sealed_and_unsealed() {
+        let profile = profile("default");
+        let session = StoredSession {
+            uuid: uuid(),
+            label: "prod".to_owned(),
+            password: "rahasia".to_owned(),
+            ..StoredSession::default()
+        };
+        let mut sessions = vec![session];
+        profile.seal_secrets(&mut sessions, "master").unwrap();
+        // Stored as a blob reference, not plaintext.
+        let marker = sessions[0].password.clone();
+        assert!(marker.starts_with("{cipher}"), "{marker}");
+        profile.save_sessions(&sessions).unwrap();
+        let raw = std::fs::read_to_string(profile.sessions_path()).unwrap();
+        assert!(!raw.contains("rahasia"), "plaintext bocor: {raw}");
+
+        let mut loaded = profile.load_sessions().unwrap();
+        profile.unseal_secrets(&mut loaded, "master");
+        assert_eq!(loaded[0].password, "rahasia");
+        // Wrong master password leaves the password as written (a blob reference).
+        let mut wrong = profile.load_sessions().unwrap();
+        profile.unseal_secrets(&mut wrong, "salah");
+        assert!(wrong[0].password.starts_with("{cipher}"));
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn uuid_looks_like_v4() {
+        let id = uuid();
+        assert_eq!(id.len(), 36);
+        let parts: Vec<&str> = id.split('-').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
+        assert!(parts[2].starts_with('4'));
+        assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
+    }
+}

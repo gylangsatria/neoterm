@@ -1,36 +1,61 @@
-//! Engine terminal headless: wrapper tipis di atas `alacritty_terminal`.
-//!
-//! Tidak ada rendering di sini. Renderer (`egui`, nanti) membaca `Screen` yang
-//! sama, begitu juga test dan `--replay`.
+//! Headless terminal engine: a thin wrapper over `alacritty_terminal` (no rendering).
 
 use std::sync::{Arc, Mutex};
 
-use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
+use alacritty_terminal::vte::ansi::{Processor, Rgb};
 
-/// Event engine yang kita pedulikan: balasan query ke PTY, judul, bell.
+/// Program queries that need an answer back (OSC 52, colors, text area size).
+pub enum Request {
+    /// Read the clipboard; `format` wraps text into an OSC 52 escape.
+    Clipboard { selection: bool, format: ClipboardFormatter },
+    /// Color at `index` for the program (OSC 10/11/4).
+    Color { index: usize, format: ColorFormatter },
+    /// Text area size in cells/pixels (CSI 18 t).
+    TextAreaSize { format: SizeFormatter },
+}
+
+pub type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
+pub type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
+pub type SizeFormatter = Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>;
+
+/// Engine events we care about: query replies to the PTY, title, bell, clipboard.
 #[derive(Clone, Default)]
 pub struct Events(Arc<Mutex<Captured>>);
 
 #[derive(Default)]
 struct Captured {
-    /// Byte yang harus dikirim balik ke PTY (jawaban DA/DSR/OSC 10/11).
+    /// Bytes to send back to the PTY (DA/DSR/OSC 10/11 replies).
     replies: Vec<u8>,
+    /// Requests that need UI data (OSC 52 read, colors, size).
+    requests: Vec<Request>,
+    /// OSC 52 write: `(to selection?, text)`; the UI decides whether to store it.
+    stores: Vec<(bool, String)>,
     title: String,
     bells: usize,
 }
 
 impl Events {
-    /// Ambil dan kosongkan balasan yang menunggu dikirim ke PTY.
+    /// Take and clear the replies waiting to go to the PTY.
     pub fn take_replies(&self) -> Vec<u8> {
         std::mem::take(&mut self.0.lock().unwrap().replies)
+    }
+
+    /// Take and clear the requests for the UI (answered by writing to the PTY).
+    pub fn take_requests(&self) -> Vec<Request> {
+        std::mem::take(&mut self.0.lock().unwrap().requests)
+    }
+
+    /// Take and clear OSC 52 write requests: `(to selection?, text)`.
+    pub fn take_clipboard_stores(&self) -> Vec<(bool, String)> {
+        std::mem::take(&mut self.0.lock().unwrap().stores)
     }
 
     pub fn title(&self) -> String {
@@ -42,11 +67,42 @@ impl Events {
     }
 }
 
+/// The request queue is capped: without a GUI (CLI `--replay`) nothing drains it.
+const MAX_PENDING: usize = 64;
+
+/// Push onto the queue, dropping the oldest entry when full.
+fn push_capped<T>(queue: &mut Vec<T>, item: T) {
+    if queue.len() >= MAX_PENDING {
+        queue.remove(0);
+    }
+    queue.push(item);
+}
+
 impl EventListener for Events {
     fn send_event(&self, event: Event) {
         let mut captured = self.0.lock().unwrap();
         match event {
             Event::PtyWrite(text) => captured.replies.extend_from_slice(text.as_bytes()),
+            Event::ClipboardStore(clipboard_type, text) => push_capped(
+                &mut captured.stores,
+                (matches!(clipboard_type, alacritty_terminal::term::ClipboardType::Selection), text),
+            ),
+            Event::ClipboardLoad(clipboard_type, format) => push_capped(
+                &mut captured.requests,
+                Request::Clipboard {
+                    selection: matches!(
+                        clipboard_type,
+                        alacritty_terminal::term::ClipboardType::Selection
+                    ),
+                    format,
+                },
+            ),
+            Event::ColorRequest(index, format) => {
+                push_capped(&mut captured.requests, Request::Color { index, format })
+            }
+            Event::TextAreaSizeRequest(format) => {
+                push_capped(&mut captured.requests, Request::TextAreaSize { format })
+            }
             Event::Title(title) => captured.title = title,
             Event::Bell => captured.bells += 1,
             _ => {}
@@ -54,23 +110,28 @@ impl EventListener for Events {
     }
 }
 
-/// Grid + mode + cursor. Satu `Screen` = satu sesi terminal.
+/// Grid + mode + cursor. One `Screen` is one terminal session.
 pub struct Screen {
     term: Term<Events>,
     parser: Processor,
     events: Events,
     columns: usize,
     screen_lines: usize,
-    /// Regex terakhir + match terakhir, supaya `find` bisa lanjut ke berikutnya.
+    /// Last regex + last match so `find` can continue to the next hit.
     search: Option<(String, RegexSearch)>,
     search_at: Option<Point>,
 }
 
 impl Screen {
     pub fn new(columns: usize, screen_lines: usize, history: usize) -> Self {
+        Self::with_osc52(columns, screen_lines, history, Osc52::CopyPaste)
+    }
+
+    /// Like `new`, but OSC 52 can be denied (`Osc52::Disabled` rejects every request).
+    pub fn with_osc52(columns: usize, screen_lines: usize, history: usize, osc52: Osc52) -> Self {
         let size = TermSize::new(columns, screen_lines);
         let events = Events::default();
-        let config = Config { scrolling_history: history, ..Config::default() };
+        let config = Config { scrolling_history: history, osc52, ..Config::default() };
         Self {
             term: Term::new(config, &size, events.clone()),
             parser: Processor::new(),
@@ -82,16 +143,39 @@ impl Screen {
         }
     }
 
+    /// Explicit colors for `Request::Color` (OSC 4/10/11/12); index 0..255 palette, 256 fg, 257 bg, 258 cursor.
+    pub fn color(&self, index: usize) -> Rgb {
+        self.term.colors()[index].unwrap_or(match index {
+            256 => Rgb { r: 0xd0, g: 0xd0, b: 0xd0 },
+            257 => Rgb { r: 0x10, g: 0x10, b: 0x10 },
+            _ => Rgb { r: 0, g: 0, b: 0 },
+        })
+    }
+
+    /// Answer `Request::Clipboard`/`Color`/`TextAreaSize`; `clipboard` is the reply text.
+    pub fn answer(&self, request: Request, clipboard: &str) -> String {
+        match request {
+            Request::Clipboard { format, .. } => format(clipboard),
+            Request::Color { index, format } => format(self.color(index)),
+            Request::TextAreaSize { format } => format(WindowSize {
+                num_lines: self.screen_lines as u16,
+                num_cols: self.columns as u16,
+                cell_width: 0,
+                cell_height: 0,
+            }),
+        }
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
     }
 
-    /// Geser viewport ke scrollback; positif = ke baris lama.
+    /// Move the viewport into scrollback; positive goes to older lines.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(alacritty_terminal::grid::Scroll::Delta(lines));
     }
 
-    /// Baris yang sedang di atas viewport, dihitung dari dasar (0 = di bawah).
+    /// Line at the top of the viewport, counted from the bottom (0 = bottom).
     pub fn display_offset(&self) -> usize {
         self.term.grid().display_offset()
     }
@@ -102,10 +186,7 @@ impl Screen {
         self.scroll(delta);
     }
 
-    /// Cari `needle` (regex; case-insensitive kalau tanpa huruf besar) mulai dari
-    /// match sebelumnya, memutar kembali ke ujung lain grid kalau perlu. Viewport
-    /// digeser supaya match terlihat. Hasil dalam koordinat viewport:
-    /// (baris awal, kolom awal, baris akhir, kolom akhir), akhir inklusif.
+    /// Search `needle` (regex) from the previous match; viewport coords, end inclusive.
     pub fn find(
         &mut self,
         needle: &str,
@@ -125,7 +206,7 @@ impl Screen {
         let bottom = Point::new(self.line(self.screen_lines - 1), Column(self.columns - 1));
         let (_, regex) = self.search.as_mut().expect("baru diisi di atas");
         let mut found = None;
-        // Percobaan kedua = putaran penuh dari ujung grid saat match sudah habis.
+        // A second attempt wraps fully from the grid end once matches run out.
         for attempt in 0..2 {
             let (origin, direction) = match (self.search_at, forward) {
                 (Some(point), true) => (Self::advance(point, true, self.columns), Direction::Right),
@@ -163,7 +244,7 @@ impl Screen {
         self.search_at = None;
     }
 
-    /// Satu cell setelah/sebelum `point`, membungkus ke baris sebelahnya.
+    /// One cell after/before `point`, wrapping into the neighbouring line.
     fn advance(point: Point, forward: bool, columns: usize) -> Point {
         if forward {
             if point.column.0 + 1 >= columns {
@@ -208,8 +289,7 @@ impl Screen {
         self.events.clone()
     }
 
-    /// Posisi cursor relatif viewport; baris bisa negatif kalau viewport
-    /// sedang di-scroll ke atas.
+    /// Cursor row relative to the viewport; it can be negative while scrolled up.
     pub fn cursor(&self) -> (i32, usize) {
         let content = self.term.renderable_content();
         let point = content.cursor.point;
@@ -224,8 +304,7 @@ impl Screen {
         self.term.grid()[self.line(row)][Column(col)].clone()
     }
 
-    /// Satu baris viewport, selebar `columns()`. Cell wide char menyisakan
-    /// spasi di kolom keduanya (`Flags::WIDE_CHAR_SPACER`).
+    /// One viewport line; a wide char leaves a spacer in its second column.
     pub fn row_text(&self, row: usize) -> String {
         let grid = self.term.grid();
 
@@ -234,7 +313,7 @@ impl Screen {
         (0..self.columns).map(|col| grid[line][Column(col)].c).collect()
     }
 
-    /// Titik grid untuk (row, col) viewport; baris negatif = scrollback.
+    /// Grid point for a viewport (row, col); negative rows are scrollback.
     fn point(&self, row: usize, col: usize) -> Point {
         Point::new(self.line(row), Column(col))
     }
@@ -263,9 +342,7 @@ impl Screen {
         self.term.selection_to_string()
     }
 
-    /// Rentang seleksi di koordinat viewport: (baris awal, kolom awal, baris
-    /// akhir, kolom akhir). `None` kalau tidak ada seleksi atau seluruhnya di
-    /// luar grid.
+    /// Viewport selection range (start-end row/col); `None` when nothing is selected.
     pub fn selection_rows(&self) -> Option<(i32, usize, i32, usize)> {
         let range = self.term.selection.as_ref()?.to_range(&self.term)?;
         let offset = self.term.grid().display_offset() as i32;
@@ -277,7 +354,7 @@ impl Screen {
         ))
     }
 
-    /// State yang bisa di-assert: header + isi layar.
+    /// Assertable state: header + screen contents.
     pub fn dump(&self) -> String {
         let (row, col) = self.cursor();
         let mut out = format!(
@@ -426,7 +503,7 @@ mod tests {
         s.selection_start(0, 6, SelectionType::Simple);
         s.selection_update(0, 10);
         assert_eq!(s.selection_text().as_deref(), Some("world"));
-        // Kolom akhir inklusif, jadi 6..=10.
+        // The end column is inclusive, so 6..=10.
         assert_eq!(s.selection_rows(), Some((0, 6, 0, 10)));
         s.selection_clear();
         assert_eq!(s.selection_text(), None);
@@ -442,7 +519,7 @@ mod tests {
         s.scroll(2);
         s.selection_start(0, 0, SelectionType::Simple);
         s.selection_update(0, 1);
-        // Baris grid -2 (scrollback) tampil di baris viewport 0.
+        // Grid line -2 (scrollback) shows up as viewport row 0.
         assert_eq!(s.selection_rows(), Some((0, 0, 0, 1)));
     }
 
@@ -454,7 +531,7 @@ mod tests {
         s.selection_update(0, 9);
         assert_eq!(s.selection_text().as_deref(), Some("world"));
         assert!(s.has_selection());
-        // Triple-klik = baris penuh, termasuk line-feed (trailing newline).
+        // Triple click selects the whole line, including the trailing newline.
         s.selection_start(1, 4, SelectionType::Lines);
         assert_eq!(s.selection_text().as_deref(), Some("second line\n"));
         s.selection_clear();
@@ -474,10 +551,10 @@ mod tests {
         let mut s = Screen::new(10, 5, 100);
         s.feed(b"alpha\r\nbeta\r\ngamma");
         assert_eq!(s.find("beta", true).unwrap(), Some((1, 0, 1, 3)));
-        // Tidak ada match lagi di bawah, jadi memutar ke atas dan menemukan yang sama.
+        // No match below, so the search wraps up and finds the same one.
         assert_eq!(s.find("beta", true).unwrap(), Some((1, 0, 1, 3)));
         assert_eq!(s.find("beta", false).unwrap(), Some((1, 0, 1, 3)));
-        // Regex tidak valid = error, bukan panic.
+        // An invalid regex is an error, not a panic.
         assert!(s.find("(", true).is_err());
         s.clear_search();
         assert_eq!(s.find("", true).unwrap(), None);
@@ -505,5 +582,36 @@ mod tests {
         assert_eq!(s.display_offset(), s.history_size());
         s.set_display_offset(1);
         assert_eq!(s.display_offset(), 1);
+    }
+
+    #[test]
+    fn osc52_store_asks_the_ui_and_load_is_answered() {
+        let mut s = Screen::new(5, 3, 100);
+        // OSC 52 write `c` = main clipboard: base64 of "hi".
+        s.feed(b"\x1b]52;c;aGk=\x07");
+        assert_eq!(s.events().take_clipboard_stores(), vec![(false, "hi".to_owned())]);
+        // OSC 52 read becomes a `Request`; `answer` wraps text like the engine formatter.
+        s.feed(b"\x1b]52;c;?\x07");
+        let requests = s.events().take_requests();
+        assert_eq!(requests.len(), 1);
+        let reply = s.answer(requests.into_iter().next().unwrap(), "hai");
+        assert_eq!(reply, "\x1b]52;c;aGFp\x07");
+    }
+
+    #[test]
+    fn osc52_disabled_is_ignored() {
+        let mut s = Screen::with_osc52(5, 3, 100, Osc52::Disabled);
+        s.feed(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07");
+        assert!(s.events().take_clipboard_stores().is_empty());
+        assert!(s.events().take_requests().is_empty());
+    }
+
+    #[test]
+    fn color_and_size_requests_are_answered() {
+        let s = Screen::new(7, 4, 0);
+        let request = Request::Color { index: 256, format: Arc::new(|_| "x".to_owned()) };
+        assert_eq!(s.answer(request, ""), "x");
+        let format: SizeFormatter = Arc::new(|size| format!("{}x{}", size.num_cols, size.num_lines));
+        assert_eq!(s.answer(Request::TextAreaSize { format }, ""), "7x4");
     }
 }

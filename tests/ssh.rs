@@ -1,8 +1,4 @@
-//! M2: verifikasi jalur SSH end-to-end tanpa sshd eksternal.
-//!
-//! Server russh in-process menjalankan shell palsu (`echo`), jadi yang diuji
-//! adalah klien sungguhan: handshake, auth (password/key), PTY, shell,
-//! resize, echo, dan jump host berantai.
+//! M2: SSH path verification without an external sshd (in-process russh server).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -14,15 +10,14 @@ use russh::{Channel, ChannelId, Pty};
 
 const HOST_KEY: &str = include_str!("keys/test_host_ed25519");
 
-/// Test lokal tidak boleh menyentuh `~/.ssh/known_hosts`; verifikasi host key
-/// diuji terpisah di `host_key_is_recorded_and_change_is_rejected`.
+/// Local tests must not touch `~/.ssh/known_hosts` (that is tested separately).
 fn test_config() -> SshConfig {
     SshConfig { host_keys: HostKeys::AcceptAny, ..SshConfig::default() }
 }
 
 #[derive(Default)]
 struct Store {
-    /// port → alamat tujuan; meniru `direct-tcpip` untuk lompatan pertama.
+    /// port -> destination address; mimics `direct-tcpip` for the first hop.
     forward: Mutex<HashMap<u32, String>>,
     shell_output: Mutex<String>,
     exec_output: Mutex<String>,
@@ -190,7 +185,7 @@ impl Drop for ServerGuard {
     }
 }
 
-/// Bind port ephemeral + jalankan server di runtime sendiri.
+/// Bind an ephemeral port + run the server on its own runtime.
 fn start_server() -> (u16, Arc<Store>, ServerGuard) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -224,7 +219,7 @@ fn read_screen(session: &SshSession) -> String {
     (0..screen.screen_lines()).map(|row| screen.row_text(row)).collect::<Vec<_>>().join("\n")
 }
 
-/// Tunggu sampai layar memuat `needle`, maksimum 5 detik.
+/// Wait until the screen contains `needle`, at most 5 seconds.
 fn wait_for(session: &mut SshSession, needle: &str) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
@@ -259,7 +254,7 @@ fn host_key_is_recorded_and_change_is_rejected() {
         "{recorded}"
     );
 
-    // Host dikenal tapi key lain → tolak (man-in-the-middle).
+    // Known host with a different key -> reject (man-in-the-middle).
     let impostor = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/test_user_ed25519.pub"),
     )
@@ -291,7 +286,7 @@ fn password_shell_roundtrip() {
     let text = wait_for(&mut session, "got=ping");
     assert!(text.contains("got=ping"), "{text}");
 
-    // Resize harus sampai ke server dan terlihat di echo berikutnya.
+    // The resize must reach the server and show up in the next echo.
     session.resize(100, 40).unwrap();
     session.write(b"again").unwrap();
     let text = wait_for(&mut session, "rows=40");
@@ -350,8 +345,7 @@ fn exec_runs_a_single_command() {
 fn jump_host_forwards_direct_tcpip() {
     let gateway = start_server();
     let target = start_server();
-    // ProxyJump: gateway melakukan dial ke target, bukan menerima koneksi balik.
-    // Portnya dibebaskan dulu supaya gateway tidak menyambung ke dirinya sendiri.
+    // ProxyJump: the gateway dials the target; the port is freed first to avoid self-connect.
     let dialed = free_port();
     gateway.1.set_forward(dialed as u32, format!("127.0.0.1:{}", target.0));
 
@@ -375,7 +369,7 @@ fn jump_host_forwards_direct_tcpip() {
     assert!(text.contains("got=via-jump"), "{text}");
 }
 
-/// `--ssh ... --dump` lewat binary sungguhan, bukan API crate.
+/// `--ssh ... --dump` through the real binary, not the crate API.
 #[test]
 fn cli_dump_prints_remote_screen() {
     let (port, _, _guard) = start_server();
@@ -405,8 +399,39 @@ fn cli_dump_prints_remote_screen() {
     let _ = std::fs::remove_file(&input);
 }
 
-/// Ambil port kosong: bind lalu lepas. ponytail: ada celah balapan kecil,
-/// cukup untuk test; ganti dengan listener yang di-inject kalau mulai flaky.
+/// M3: `--profile` saves sessions from the CLI into `~/.wind/profiles`.
+#[test]
+fn cli_profile_saves_and_lists_sessions() {
+    let home = std::env::temp_dir().join(format!("neoterm-home-{}", free_port()));
+    std::fs::create_dir_all(&home).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+        .env("HOME", &home)
+        .args(["--profile", "--save", "deploy@host.example:2222", "--master-password", "hunter2"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("deploy@host.example:2222"), "out:\n{stdout}");
+
+    // Sessions are stored in the dossier layout; the master password is never plain.
+    let sessions =
+        std::fs::read_to_string(home.join(".wind/profiles/default/terminal/user.sessions")).unwrap();
+    assert!(sessions.contains("\"target\": \"host.example\""), "{sessions}");
+    assert!(sessions.contains("\"port\": 2222"), "{sessions}");
+    let config = std::fs::read_to_string(home.join(".wind/profiles/default/user.config")).unwrap();
+    assert!(!config.contains("hunter2"), "{config}");
+
+    // `--list` on the same profile reads that session back.
+    let listed = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+        .env("HOME", &home)
+        .args(["--profile", "--list"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("host.example"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Grab a free port: bind then release (ponytail: tiny race, fine for tests).
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();

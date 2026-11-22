@@ -1,8 +1,6 @@
-//! Antarmuka satu sesi terminal, dipakai renderer GUI.
-//!
-//! Implementasi: `pty::LocalSession` (shell lokal) dan `ssh::SshSession`.
-//! Semua impl menulis ke `Screen` yang sama dan menjawab query engine (DA/DSR)
-//! ke sisi seberang.
+//! One terminal session for the GUI (`pty::LocalSession`, `ssh::SshSession`) plus the M3 model.
+
+pub mod store;
 
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +16,7 @@ pub trait Session: Send {
     fn poll_exit(&mut self) -> bool;
 }
 
-/// Masukkan byte ke grid, kembalikan balasan engine untuk sisi seberang.
+/// Feed bytes into the grid and return the engine's reply for the peer.
 pub fn feed(screen: &Mutex<Screen>, bytes: &[u8]) -> Vec<u8> {
     let mut screen = screen.lock().unwrap();
     screen.feed(bytes);

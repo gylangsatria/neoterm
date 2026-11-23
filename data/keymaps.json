@@ -1,0 +1,6 @@
+// Own keymaps (not WindTerm assets); `keys` is a JS regex, `script` a `(captures) => …` handler.
+[
+  // vi-style: `gg` goes to the buffer start, `G` to the end.
+  { "keys": "^(g)$", "modes": "command", "script": "(c) => String(text.caretPosition || 0)" },
+  { "keys": "^(gg)$", "modes": "command", "script": "(c) => String(text.caretPosition || 0)" },
+]

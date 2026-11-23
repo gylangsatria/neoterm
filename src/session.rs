@@ -1,0 +1,24 @@
+//! One terminal session for the GUI (`pty::LocalSession`, `ssh::SshSession`) plus the M3 model.
+
+pub mod store;
+
+use std::sync::{Arc, Mutex};
+
+use crate::term::Screen;
+
+pub trait Session: Send {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+
+    fn resize(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>>;
+
+    fn screen(&self) -> Arc<Mutex<Screen>>;
+
+    fn poll_exit(&mut self) -> bool;
+}
+
+/// Feed bytes into the grid and return the engine's reply for the peer.
+pub fn feed(screen: &Mutex<Screen>, bytes: &[u8]) -> Vec<u8> {
+    let mut screen = screen.lock().unwrap();
+    screen.feed(bytes);
+    screen.events().take_replies()
+}

@@ -1,10 +1,7 @@
-//! Renderer egui untuk satu sesi + input keyboard → byte PTY.
-//!
-//! Cell digambar per-run (bukan per-cell) supaya satu baris jarang lebih dari
-//! beberapa galley. Font memakai monospace bawaan egui, tanpa fontconfig.
+//! egui renderer for one session + keyboard input -> PTY bytes (cells drawn per run).
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -14,19 +11,77 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2,
 };
 
-use crate::pty::LocalSession;
-use crate::term::Screen;
+use crate::data::Registry;
+use crate::menu::{Item, Menubar};
+use crate::script::Engine;
+use crate::session::Session;
+use crate::session::store::Profile;
+use crate::statusbar::Statusbar;
+use crate::term::{Request, Screen};
+use crate::theme::Theme;
+
+/// M3 lock screen; `unlocked` starts `true` when `NEOTERM_MASTER_PASSWORD` matches.
+#[derive(Clone)]
+pub struct LockState {
+    profile: Profile,
+    input: String,
+    error: Option<String>,
+    unlocked: bool,
+}
+
+impl LockState {
+    fn new(profile: Profile, password: &str) -> Self {
+        // Without a master password verification always fails, so skip the lock, do not lock.
+        let locked = profile.has_master_password();
+        if !locked {
+            eprintln!(
+                "neoterm: profil {} belum punya master password, layar kunci dilewati \
+                 (set dengan --profile --master-password)",
+                profile.name
+            );
+        }
+        Self {
+            unlocked: !locked || profile.verify_master_password(password),
+            profile,
+            input: String::new(),
+            error: None,
+        }
+    }
+
+    /// Try to unlock: correct -> `unlocked`, wrong -> an error message.
+    fn attempt(&mut self) {
+        if self.profile.verify_master_password(&self.input) {
+            self.unlocked = true;
+            self.error = None;
+        } else {
+            self.error = Some("master password salah".to_owned());
+        }
+        self.input.clear();
+    }
+
+    /// Relock after idle; the input state is cleared so no old password lingers.
+    fn relock(&mut self) {
+        self.unlocked = false;
+        self.input.clear();
+        self.error = None;
+    }
+}
+
+/// Session factory for new tabs (Ctrl+Shift+T); `Err` means the tab cannot open.
+pub type Spawn = Box<dyn Fn() -> Result<Box<dyn Session>, String>>;
 
 pub fn run(
-    program: &str,
-    args: &[String],
-    columns: u16,
-    rows: u16,
+    session: Box<dyn Session>,
+    lock: Option<(Profile, String)>,
+    protocol: &str,
+    spawn: Option<Spawn>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let session = LocalSession::spawn(program, args, columns, rows)?;
+    let lock = lock.map(|(profile, password)| LockState::new(profile, &password));
+    let protocol = protocol.to_owned();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("neoterm")
+            .with_app_id("neoterm")
             .with_inner_size([960.0, 600.0])
             .with_min_inner_size([160.0, 80.0]),
         ..Default::default()
@@ -34,7 +89,7 @@ pub fn run(
     eframe::run_native(
         "neoterm",
         options,
-        Box::new(move |cc| Ok(Box::new(TermApp::new(session, cc)))),
+        Box::new(move |cc| Ok(Box::new(TermApp::new(session, lock, protocol, spawn, cc)))),
     )?;
     Ok(())
 }
@@ -46,9 +101,23 @@ struct Palette {
     ansi: [Color32; 16],
 }
 
+impl Palette {
+    /// Palette from a theme (`data/themes/*.theme`); unreadable colors fall back to defaults.
+    fn from_theme(theme: &Theme) -> Self {
+        let base = Self::default();
+        let ansi = crate::theme::ansi32(theme);
+        Self {
+            fg: crate::theme::color32(&theme.style.foreground),
+            bg: crate::theme::color32(&theme.style.background),
+            cursor: crate::theme::color32(&theme.style.cursor),
+            ansi: std::array::from_fn(|index| ansi[index].unwrap_or(base.ansi[index])),
+        }
+    }
+}
+
 impl Default for Palette {
     fn default() -> Self {
-        // xterm default: 16 warna ANSI.
+        // xterm defaults: 16 ANSI colors.
         const ANSI: [u32; 16] = [
             0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
             0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
@@ -64,35 +133,530 @@ impl Default for Palette {
     }
 }
 
-/// Lebar strip scrollbar di tepi kanan.
-const SCROLLBAR_WIDTH: f32 = 8.0;
-/// Overlay seleksi & match pencarian.
+/// Menu commands mapped to the UI; the rest run as script actions.
+enum MenuCommand {
+    NewTab,
+    CloseTab,
+    Copy,
+    Paste,
+    SelectAll,
+    FullScreen(bool),
+    Theme(String),
+    Palette,
+    About,
+    Quit,
+    Script(String),
+}
+
+/// Menubar from data; a broken config means no menu, the GUI still runs.
+fn menubar_of(engine: &Engine) -> Option<Menubar> {
+    match Menubar::bundled(engine.registry()) {
+        Ok(menubar) => Some(menubar),
+        Err(error) => {
+            eprintln!("neoterm: menu dilewati: {error}");
+            None
+        }
+    }
+}
+
+/// True when the label is the placeholder `<name>` produced for an unmapped `CommandBar`.
+fn is_command_bar(label: &str, name: &str) -> bool {
+    label == format!("<{name}>")
+}
+
 fn selection_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80)
 }
+
+/// Width of the scrollbar strip on the right edge.
+const SCROLLBAR_WIDTH: f32 = 8.0;
+
+/// Project homepage; shown in Help -> About and used by the appdata file.
+const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
 
 fn find_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0xd0, 0x90, 0x20, 0xa0)
 }
 
-struct TermApp {
-    session: LocalSession,
+/// One tab: a session + its own grid (M6 tabs).
+struct Tab {
+    session: Box<dyn Session>,
     screen: Arc<Mutex<Screen>>,
+    title: String,
+}
+
+struct TermApp {
+    tabs: Vec<Tab>,
+    active: usize,
+    /// `None` = new tabs cannot be made (SSH sessions need credentials, see M6).
+    spawn: Option<Spawn>,
+    /// Script statusbar (`data/statusbar.json`); `None` = the engine failed to load.
+    statusbar: Option<Statusbar>,
+    status_line: String,
+    status_at: Instant,
+    /// Idle auto-lock (M7): last activity + threshold; `Duration::ZERO` disables it.
+    last_activity: Instant,
+    idle: Duration,
+    /// `view.protocolName` for the script engine (`Shell` / `SSH`).
+    protocol: String,
     font: FontId,
     palette: Palette,
-    title: String,
+    /// Active theme (M7): name + colors, switchable from the menu/shortcuts.
+    theme: Theme,
+    /// Menubar from `data/menu.config`.
+    menubar: Option<Menubar>,
+    /// Fullscreen state (used by the `Window.FullScreen*` actions).
+    fullscreen: bool,
+    /// Command palette (Ctrl+Shift+P): open flag + filter query.
+    palette_open: bool,
+    palette_query: String,
+    /// About window (Help -> About NeoTerm): open flag.
+    about_open: bool,
     snapshot: Option<Snapshot>,
-    /// Bar pencarian (Ctrl+Shift+F): `find_open` menyembunyikan input keyboard
-    /// dari PTY, `find_range` match saat ini dalam koordinat viewport.
+    /// Find bar (Ctrl+Shift+F): `find_open` holds keyboard input, `find_range` is the match.
     find_open: bool,
     find_focus: bool,
     query: String,
     find_error: Option<String>,
     find_range: Option<(i32, usize, i32, usize)>,
+    /// Lock screen; `None` = unlocked from the start. See `LockState`.
+    lock: Option<LockState>,
 }
 
-/// `NEOTERM_SNAPSHOT=<file.ppm>`: ambil satu frame lalu keluar. Dipakai untuk
-/// memverifikasi renderer tanpa perlu screenshot tool di host.
+impl TermApp {
+    /// Active session; tabs are always filled except right after the last one closes.
+    fn session(&mut self) -> &mut Box<dyn Session> {
+        &mut self.tabs[self.active].session
+    }
+
+    /// Grid of the active tab; the guard stays locked while in use.
+    fn screen(&self) -> std::sync::MutexGuard<'_, Screen> {
+        self.tabs[self.active].screen.lock().unwrap()
+    }
+
+    /// Host snapshot for the script engine; refreshed whenever the statusbar recomputes.
+    fn host(&self) -> crate::script::Host {
+        // One guard only: two `self.screen()` calls in one statement deadlock (non-reentrant Mutex).
+        let (columns, rows) = {
+            let screen = self.screen();
+            (screen.columns() as u16, screen.screen_lines() as u16)
+        };
+        crate::script::Host { columns, rows, protocol: self.protocol.clone(), ..Default::default() }
+    }
+
+    /// Recompute the status line through JS; called every 500 ms, not every frame.
+    fn refresh_status(&mut self) {
+        let line = {
+            let host = self.host();
+            match self.statusbar.as_ref() {
+                Some(statusbar) => statusbar.line(&host),
+                None => Ok(String::new()),
+            }
+        };
+        self.status_line = match line {
+            Ok(line) => line,
+            Err(error) => format!("statusbar: {error}"),
+        };
+        self.status_at = Instant::now();
+    }
+
+    /// New tab from `spawn`; on failure it logs to stderr and opens nothing.
+    fn new_tab(&mut self, ctx: &egui::Context) {
+        let Some(spawn) = &self.spawn else {
+            return;
+        };
+        match spawn() {
+            Ok(session) => {
+                self.tabs.push(Tab { screen: session.screen(), session, title: String::new() });
+                self.active = self.tabs.len() - 1;
+            }
+            Err(error) => eprintln!("neoterm: tab baru gagal: {error}"),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Close tab `index`; closing the last tab closes the window.
+    fn close_tab(&mut self, index: usize, ctx: &egui::Context) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+    }
+
+    /// Switch tab: a positive `step` goes right and wraps.
+    fn cycle_tab(&mut self, step: isize) {
+        self.active = wrap_tab(self.active, step, self.tabs.len());
+    }
+
+    /// Menubar from `data/menu.config`; labels and submenus follow the data, not hardcode.
+    fn menu_bar(&mut self, ctx: &egui::Context) {
+        let Some(menubar) = &self.menubar else {
+            return;
+        };
+        let menus = menubar.menus().to_vec();
+        let mut command = None;
+        egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                for menu in &menus {
+                    ui.menu_button(menu.label.clone(), |ui| {
+                        self.menu_items(ui, &menu.entries, &mut command);
+                    });
+                }
+            });
+        });
+        if let Some(command) = command {
+            self.apply_command(command, ctx);
+        }
+    }
+
+    /// Fill one submenu; actions are only recorded and run after the panel is drawn.
+    fn menu_items(&self, ui: &mut egui::Ui, items: &[Item], command: &mut Option<MenuCommand>) {
+        for item in items {
+            match item {
+                Item::Separator => {
+                    ui.separator();
+                }
+                Item::Sub(menu) => {
+                    let (label, entries) = (menu.label.clone(), menu.entries.clone());
+                    ui.menu_button(label, |ui| self.menu_items(ui, &entries, command));
+                }
+                // An entry without a mapped action shows disabled, never hidden.
+                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "commandPalette") => {
+                    if ui.button("Command palette…").clicked() {
+                        ui.close();
+                        *command = Some(MenuCommand::Palette);
+                    }
+                }
+                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "selectAll") => {
+                    if ui.button("Select all").clicked() {
+                        ui.close();
+                        *command = Some(MenuCommand::SelectAll);
+                    }
+                }
+                Item::Action { label, id } if id.is_empty() => {
+                    ui.add_enabled(false, egui::Button::new(label));
+                }
+                // The theme list is filled at runtime (`Theme::names()`), like WindTerm.
+                Item::Action { id, .. } if id == "Application.ThemeList" => {
+                    ui.menu_button("Themes", |ui| {
+                        for name in Theme::names() {
+                            let active = name == self.theme.name;
+                            if ui.selectable_label(active, name.clone()).clicked() {
+                                ui.close();
+                                *command = Some(MenuCommand::Theme(name));
+                            }
+                        }
+                    });
+                }
+                Item::Action { label, id } => {
+                    if ui.button(label).clicked() {
+                        ui.close();
+                        *command = Some(self.pick_command(id));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A local command when the id is known; otherwise run its dossier script.
+    fn pick_command(&self, id: &str) -> MenuCommand {
+        let local = match id {
+            "Terminal.NewSession" => Some(MenuCommand::NewTab),
+            "Window.Close" => Some(MenuCommand::CloseTab),
+            "Editor.Copy" => Some(MenuCommand::Copy),
+            "Editor.Paste" => Some(MenuCommand::Paste),
+            "Editor.SelectAll" | "Terminal.SelectAll" => Some(MenuCommand::SelectAll),
+            "Help.About" => Some(MenuCommand::About),
+            "Application.Exit" => Some(MenuCommand::Quit),
+            _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
+                Some(MenuCommand::FullScreen(self.fullscreen))
+            }
+            _ => None,
+        };
+        local.unwrap_or_else(|| MenuCommand::Script(id.to_owned()))
+    }
+
+    /// Run a menu command; `&mut self` is only usable after the panel closes.
+    fn apply_command(&mut self, command: MenuCommand, ctx: &egui::Context) {
+        match command {
+            MenuCommand::NewTab => self.new_tab(ctx),
+            MenuCommand::CloseTab => self.close_tab(self.active, ctx),
+            MenuCommand::Copy => {
+                if let Some(text) = self.screen().selection_text() {
+                    ctx.copy_text(text);
+                }
+            }
+            MenuCommand::Paste => {
+                let mode = self.screen().mode();
+                let text = clipboard_read(false);
+                if !text.is_empty() {
+                    let _ = self.session().write(&paste_bytes(&text, mode));
+                }
+            }
+            MenuCommand::FullScreen(current) => {
+                self.fullscreen = !current;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            MenuCommand::Theme(name) => {
+                match Theme::load(&name) {
+                    Ok(theme) => {
+                        self.palette = Palette::from_theme(&theme);
+                        self.theme = theme;
+                    }
+                    Err(error) => {
+                        self.status_line = error;
+                        self.status_at = Instant::now();
+                    }
+                }
+            }
+            MenuCommand::Palette => {
+                self.palette_open = true;
+                self.palette_query.clear();
+            }
+            MenuCommand::SelectAll => {
+                let (rows, columns) = {
+                    let screen = self.screen();
+                    (screen.screen_lines(), screen.columns())
+                };
+                let mut screen = self.screen();
+                screen.selection_start(0, 0, SelectionType::Lines);
+                screen.selection_update(rows.saturating_sub(1), columns.saturating_sub(1));
+            }
+            MenuCommand::About => self.about_open = true,
+            MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuCommand::Script(id) => self.run_script(&id),
+        }
+    }
+
+    /// Actions without a local match run through the M4 engine; output/errors go to the status line.
+    fn run_script(&mut self, id: &str) {
+        let result = self
+            .statusbar
+            .as_ref()
+            .ok_or_else(|| "engine script tidak tersedia".to_owned())
+            .and_then(|statusbar| crate::menu::run_action(statusbar.engine(), id));
+        self.status_line = match result {
+            Ok(output) if output.is_empty() => id.to_owned(),
+            Ok(output) => output,
+            Err(error) => format!("{id}: {error}"),
+        };
+        self.status_at = Instant::now();
+    }
+    /// Actions matching the query: the id plus the action `text` (case-insensitive).
+    fn search_actions(&self, query: &str) -> Vec<(String, String)> {
+        let Some(statusbar) = self.statusbar.as_ref() else {
+            return Vec::new();
+        };
+        let needle = query.trim().to_lowercase();
+        let mut hits: Vec<(String, String)> = statusbar
+            .engine()
+            .registry()
+            .actions
+            .iter()
+            .filter(|(id, meta)| {
+                needle.is_empty()
+                    || id.to_lowercase().contains(&needle)
+                    || meta.text.to_lowercase().contains(&needle)
+            })
+            .map(|(id, meta)| (id.clone(), crate::menu::clean(&meta.text)))
+            .collect();
+        hits.truncate(50);
+        hits
+    }
+
+    /// Command palette: action list from the registry, Enter runs the selection.
+    fn palette(&mut self, ctx: &egui::Context) {
+        let hits = self.search_actions(&self.palette_query);
+        let mut chosen = None;
+        egui::Window::new("Command palette")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0))
+            .show(ctx, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text("filter action id / text")
+                        .desired_width(320.0),
+                );
+                field.request_focus();
+                let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for (id, label) in &hits {
+                        if ui.button(format!("{label}  ({id})")).clicked() {
+                            chosen = Some(id.clone());
+                        }
+                    }
+                });
+                if escape {
+                    self.palette_open = false;
+                }
+                if enter && let Some((id, _)) = hits.first() {
+                    chosen = Some(id.clone());
+                }
+            });
+        if let Some(id) = chosen {
+            self.palette_open = false;
+            self.apply_command(self.pick_command(&id), ctx);
+        }
+    }
+
+
+    /// About window: name + version + the project homepage link.
+    fn about(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        let mut escape = false;
+        egui::Window::new("About NeoTerm")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("NeoTerm").heading());
+                ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("GPU terminal emulator with SSH, SFTP, telnet and a scriptable statusbar.");
+                ui.separator();
+                if ui.link(HOMEPAGE).clicked() {
+                    open_link(HOMEPAGE);
+                }
+                ui.label("MIT license");
+                escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            });
+        self.about_open = open && !escape;
+    }
+
+    /// Tab bar: pick a tab, close per tab, open a new one (Ctrl+Shift+T).
+    fn tab_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("tabs")
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (mut select, mut close) = (None, None);
+                    for (index, tab) in self.tabs.iter().enumerate() {
+                        let label = if tab.title.is_empty() {
+                            format!("{}: shell", index + 1)
+                        } else {
+                            tab.title.clone()
+                        };
+                        if ui.selectable_label(index == self.active, label).clicked() {
+                            select = Some(index);
+                        }
+                        if self.tabs.len() > 1 && ui.small_button("×").clicked() {
+                            close = Some(index);
+                        }
+                    }
+                    if self.spawn.is_some() && ui.button("+").clicked() {
+                        self.new_tab(ctx);
+                    }
+                    if let Some(index) = select {
+                        self.active = index;
+                    }
+                    if let Some(index) = close {
+                        self.close_tab(index, ctx);
+                    }
+                });
+            });
+    }
+
+    /// Script status line; the bottom panel must be added before `CentralPanel`.
+    fn status_bar(&self, ctx: &egui::Context) {
+        if self.status_line.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::bottom("statusbar")
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
+            });
+    }
+}
+
+
+/// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Shift+Tab).
+fn wrap_tab(active: usize, step: isize, count: usize) -> usize {
+    (active as isize + step).rem_euclid(count as isize) as usize
+}
+
+/// Read the host clipboard; `selection` = X11 primary. `arboard` adds reads egui lacks.
+fn clipboard_read(selection: bool) -> String {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return String::new();
+    };
+    #[cfg(target_os = "linux")]
+    if selection {
+        use arboard::GetExtLinux;
+        return clipboard
+            .get()
+            .clipboard(arboard::LinuxClipboardKind::Primary)
+            .text()
+            .unwrap_or_default();
+    }
+    let _ = selection;
+    clipboard.get_text().unwrap_or_default()
+}
+
+/// Write the host clipboard; on failure do nothing (clipboard is not fatal).
+fn clipboard_write(text: &str, selection: bool) {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    if selection {
+        use arboard::SetExtLinux;
+        let _ = clipboard
+            .set()
+            .clipboard(arboard::LinuxClipboardKind::Primary)
+            .text(text.to_owned());
+        return;
+    }
+    let _ = selection;
+    let _ = clipboard.set_text(text.to_owned());
+}
+
+/// `Write` -> `Session::write` adapter so `service_engine` serves both GUI and PTY.
+struct SessionWriter<'a>(&'a mut Box<dyn Session>);
+
+impl std::io::Write for SessionWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Answer engine requests (OSC 52 read, colors, size) and apply OSC 52 writes.
+fn service_engine<W: std::io::Write>(screen: &Mutex<Screen>, writer: &mut W) {
+    let requests = screen.lock().unwrap().events().take_requests();
+    if !requests.is_empty() {
+        let replies: String = {
+            let screen = screen.lock().unwrap();
+            requests
+                .into_iter()
+                .map(|request| {
+                    let text = match &request {
+                        Request::Clipboard { selection, .. } => clipboard_read(*selection),
+                        _ => String::new(),
+                    };
+                    screen.answer(request, &text)
+                })
+                .collect()
+        };
+        let _ = writer.write_all(replies.as_bytes());
+    }
+    for (selection, text) in screen.lock().unwrap().events().take_clipboard_stores() {
+        clipboard_write(&text, selection);
+    }
+}
+
+/// `NEOTERM_SNAPSHOT=<file.ppm>` grabs a frame then exits; `NEOTERM_LOCK_IDLE_SECS=N` relocks after N idle seconds.
 struct Snapshot {
     path: String,
     frames: u32,
@@ -109,15 +673,65 @@ struct Style {
 }
 
 impl TermApp {
-    fn new(session: LocalSession, cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(
+        session: Box<dyn Session>,
+        lock: Option<LockState>,
+        protocol: String,
+        spawn: Option<Spawn>,
+        cc: &eframe::CreationContext<'_>,
+    ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         install_system_fallback(&cc.egui_ctx);
-        Self {
-            screen: session.screen(),
-            session,
+        // Theme: `NEOTERM_THEME=<name>` picks `~/.wind/themes/<name>.theme`.
+        let theme = match std::env::var("NEOTERM_THEME") {
+            Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
+                eprintln!("neoterm: {error}; pakai tema terbundel");
+                Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
+            }),
+            Err(_) => Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}")),
+        };
+        let tabs = vec![Tab { screen: session.screen(), session, title: String::new() }];
+        // Engine + menubar are built once; a broken config is skipped, the GUI keeps running.
+        let (statusbar, menubar) = match Registry::bundled() {
+            Ok(registry) => {
+                let host = crate::script::Host { protocol: protocol.clone(), ..Default::default() };
+                match Statusbar::bundled(registry, &host) {
+                    Ok(statusbar) => {
+                        let menubar = menubar_of(statusbar.engine());
+                        (Some(statusbar), menubar)
+                    }
+                    Err(error) => {
+                        eprintln!("neoterm: statusbar dilewati: {error}");
+                        (None, None)
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("neoterm: statusbar dilewati: {error}");
+                (None, None)
+            }
+        };
+        let mut app = Self {
+            tabs,
+            active: 0,
+            spawn,
+            statusbar,
+            status_line: String::new(),
+            status_at: Instant::now(),
+            last_activity: Instant::now(),
+            // `NEOTERM_LOCK_IDLE_SECS=N`: relock after N idle seconds (0 = off).
+            idle: Duration::from_secs(
+                std::env::var("NEOTERM_LOCK_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+            ),
+            protocol,
             font: FontId::monospace(14.0),
-            palette: Palette::default(),
-            title: String::new(),
+            palette: Palette::from_theme(&theme),
+            theme,
+            menubar,
+            fullscreen: false,
+            palette_open: false,
+            palette_query: String::new(),
+            about_open: false,
             snapshot: std::env::var("NEOTERM_SNAPSHOT").ok().map(|path| Snapshot {
                 path,
                 frames: 0,
@@ -132,15 +746,18 @@ impl TermApp {
             query: String::new(),
             find_error: None,
             find_range: None,
-        }
+            lock,
+        };
+        app.refresh_status();
+        app
     }
 
-    /// Lebar & tinggi satu cell, dari metrik font monospace.
+    /// Width and height of one cell, from the monospace font metrics.
     fn cell_size(ctx: &egui::Context, font: &FontId) -> (f32, f32) {
         ctx.fonts_mut(|f| (f.glyph_width(font, 'M').max(1.0), f.row_height(font)))
     }
 
-    /// Minta satu screenshot setelah beberapa frame, tulis PPM, lalu tutup.
+    /// Request one screenshot after a few frames, write the PPM, then close.
     fn snapshot(&mut self, ctx: &egui::Context) {
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.frames += 1;
@@ -165,28 +782,110 @@ impl TermApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
     }
+
+    /// Lock screen: covers the window until the master password is right (back content stays unpainted).
+    fn lock_screen(&mut self, ctx: &egui::Context) {
+        let Some(lock) = self.lock.as_mut() else {
+            return;
+        };
+        if lock.unlocked {
+            return;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(self.palette.bg))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(120.0);
+                    ui.heading(format!("neoterm — profil {}", lock.profile.name));
+                    ui.label("Layar terkunci. Masukkan master password.");
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut lock.input)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                    field.request_focus();
+                    ui.add_space(8.0);
+                    let submitted = ui.button("Unlock").clicked()
+                        || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                    if submitted {
+                        lock.attempt();
+                    }
+                    if let Some(error) = &lock.error {
+                        ui.label(egui::RichText::new(error).color(Color32::LIGHT_RED));
+                    }
+                });
+            });
+    }
 }
 
 impl eframe::App for TermApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.session.poll_exit() {
+        if self.session().poll_exit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         self.snapshot(ctx);
 
+        // Idle auto-lock: relock (terminal hidden) after N seconds without activity.
+        if self.idle > Duration::ZERO
+            && self.lock.as_ref().is_some_and(|lock| lock.unlocked)
+            && self.last_activity.elapsed() >= self.idle
+            && let Some(lock) = self.lock.as_mut()
+        {
+            lock.relock();
+        }
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.last_activity = Instant::now();
+        }
+
+        // Locked: hide the terminal and only capture the password.
+        if self.lock.as_ref().is_some_and(|lock| !lock.unlocked) {
+            self.lock_screen(ctx);
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+
+        // Ctrl+Shift+T/W/Tab: new/close/next tab (egui-winit does not translate these).
+        let tab_keys = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::T),
+                i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::W),
+                i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
+            )
+        });
+        if tab_keys.0 {
+            self.new_tab(ctx);
+        }
+        if tab_keys.1 {
+            self.close_tab(self.active, ctx);
+        }
+        if tab_keys.2 {
+            self.cycle_tab(1);
+        }
+        if self.tabs.is_empty() {
+            return;
+        }
+
+        self.menu_bar(ctx);
+        self.tab_bar(ctx);
+
         let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
         let (mode, title) = {
-            let screen = self.screen.lock().unwrap();
+            let screen = self.screen();
             (screen.mode(), screen.events().title())
         };
-        if title != self.title && !title.is_empty() {
-            self.title = title.clone();
+        if title != self.tabs[self.active].title && !title.is_empty() {
+            self.tabs[self.active].title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
 
-        // Ctrl+Shift+F: buka/tutup bar pencarian. egui-winit tidak menerjemahkan
-        // kombinasi ini, jadi aman di-consume di sini.
+        // Ctrl+Shift+P: command palette (the 526 registry actions).
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::P)) {
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+        }
+
+        // Ctrl+Shift+F: toggle the find bar (egui-winit does not translate this combo).
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F)) {
             self.find_open = !self.find_open;
             self.find_focus = self.find_open;
@@ -197,35 +896,53 @@ impl eframe::App for TermApp {
 
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
-        // Saat bar pencarian terbuka, ketikan jadi milik bar, bukan PTY.
-        let (input, copy) = if self.find_open {
+        // While the find bar/palette is open, typing belongs to that widget, not the PTY.
+        let (input, copy) = if self.find_open || self.palette_open {
             (Vec::new(), false)
         } else {
             encode_all(&events, mode, modifiers)
         };
 
-        if copy {
-            if let Some(text) = self.screen.lock().unwrap().selection_text() {
-                if !text.is_empty() {
-                    ctx.copy_text(text);
-                }
-            }
+        if copy
+            && let Some(text) = self.screen().selection_text()
+            && !text.is_empty()
+        {
+            ctx.copy_text(text);
         }
 
         if !input.is_empty() {
-            let _ = self.session.write(&input);
+            let _ = self.session().write(&input);
+        }
+
+        // Answer engine requests (OSC 52/size/color) + apply OSC 52 writes.
+        {
+            let screen = Arc::clone(&self.tabs[self.active].screen);
+            let mut writer = SessionWriter(self.session());
+            service_engine(&screen, &mut writer);
         }
 
         if self.find_open {
             self.find_bar(ctx);
         }
+        if self.palette_open {
+            self.palette(ctx);
+        }
+        if self.about_open {
+            self.about(ctx);
+        }
+
+        // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
+        if self.status_at.elapsed() >= Duration::from_millis(500) {
+            self.refresh_status();
+        }
+        self.status_bar(ctx);
 
         let palette_bg = self.palette.bg;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette_bg))
             .show(ctx, |ui| {
                 let area = ui.max_rect();
-                // Grid menyisakan strip kanan untuk scrollbar supaya kolom stabil.
+                // The grid leaves a right strip for the scrollbar so columns stay stable.
                 let grid = Rect::from_min_max(
                     area.min,
                     Pos2::new((area.max.x - SCROLLBAR_WIDTH).max(area.min.x), area.max.y),
@@ -233,18 +950,17 @@ impl eframe::App for TermApp {
                 let columns = ((grid.width() / cell_w).floor() as usize).max(2);
                 let rows = ((grid.height() / cell_h).floor() as usize).max(1);
                 let stale = {
-                    let screen = self.screen.lock().unwrap();
+                    let screen = self.screen();
                     screen.columns() != columns || screen.screen_lines() != rows
                 };
                 if stale {
-                    let _ = self.session.resize(columns as u16, rows as u16);
+                    let _ = self.session().resize(columns as u16, rows as u16);
                 }
                 self.paint(ui, area, grid, cell_w, cell_h);
                 self.pointer(ui, area, grid, cell_w, cell_h, mode);
             });
 
-        // ponytail: repaint tetap 60fps; ganti dengan wake-up dari reader thread
-        // (Event proxy) kalau konsumsi CPU jadi masalah.
+        // ponytail: repaint at 60fps; switch to a reader-thread wake-up if CPU is wasteful.
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -254,7 +970,7 @@ impl TermApp {
     fn paint(&self, ui: &egui::Ui, area: Rect, grid: Rect, cell_w: f32, cell_h: f32) {
         let rect = grid;
         let painter = ui.painter();
-        let screen = self.screen.lock().unwrap();
+        let screen = self.screen();
         let columns = screen.columns();
 
         for row in 0..screen.screen_lines() {
@@ -303,8 +1019,7 @@ impl TermApp {
             }
         }
 
-        // Seleksi & match pencarian digambar di atas teks (bukan mengubah warna
-        // cell) supaya tidak perlu menghitung ulang style per cell.
+        // Selection and find matches are drawn over the text, not by changing cell colors.
         let lines = screen.screen_lines();
         if let Some(range) = screen.selection_rows() {
             Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, selection_color());
@@ -313,7 +1028,7 @@ impl TermApp {
             Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, find_color());
         }
 
-        // Scrollbar: hanya kalau ada scrollback (alt-screen tidak punya).
+        // Scrollbar: only when there is scrollback (the alt screen has none).
         if !screen.alt_screen() && screen.history_size() > 0 {
             let track =
                 Rect::from_min_max(Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y), area.max);
@@ -351,8 +1066,7 @@ impl TermApp {
         }
     }
 
-    /// Kotak highlight untuk rentang viewport (baris awal, kolom awal, baris
-    /// akhir, kolom akhir) dengan akhir inklusif.
+    /// Highlight box for a viewport range (start-end row/col), end inclusive.
     #[allow(clippy::too_many_arguments)]
     fn highlight(
         painter: &egui::Painter,
@@ -376,8 +1090,7 @@ impl TermApp {
         }
     }
 
-    /// Bar pencarian di atas grid: Enter = berikutnya, Shift+Enter = sebelumnya,
-    /// Esc = tutup. Pola dianggap regex (case-insensitive selama tanpa huruf besar).
+    /// Find bar: Enter = next, Shift+Enter = previous, Esc = close (regex).
     fn find_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("find")
             .frame(
@@ -425,7 +1138,9 @@ impl TermApp {
 
     fn find(&mut self, forward: bool) {
         let query = self.query.clone();
-        match self.screen.lock().unwrap().find(&query, forward) {
+        // Drop the guard first: `find_error`/`find_range` are changed below.
+        let found = { self.screen().find(&query, forward) };
+        match found {
             Ok(range) => {
                 self.find_error = None;
                 self.find_range = range;
@@ -441,11 +1156,10 @@ impl TermApp {
         self.query.clear();
         self.find_error = None;
         self.find_range = None;
-        self.screen.lock().unwrap().clear_search();
+        self.screen().clear_search();
     }
 
-    /// Mouse: scrollbar, reporting ke PTY kalau program memintanya, kalau tidak
-    /// jadi seleksi lokal. Wheel: tombol 64/65, panah di alt-screen, atau scrollback.
+    /// Mouse: scrollbar, reporting to the PTY (when the program asks), or local selection.
     fn pointer(
         &mut self,
         ui: &egui::Ui,
@@ -455,10 +1169,9 @@ impl TermApp {
         cell_h: f32,
         mode: TermMode,
     ) {
-        // Scrollbar dulu: klik/drag di strip kanan menggeser viewport, dan
-        // interaksi di strip itu tidak boleh ikut jadi seleksi.
+        // Scrollbar first: interaction in the right strip must not become a selection.
         if !mode.contains(TermMode::ALT_SCREEN) {
-            let history = self.screen.lock().unwrap().history_size();
+            let history = self.screen().history_size();
             if history > 0 {
                 let track = Rect::from_min_max(
                     Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y),
@@ -469,7 +1182,7 @@ impl TermApp {
                     && let Some(pos) = grab.interact_pointer_pos()
                 {
                     let offset = offset_from_y(pos.y, track, history);
-                    self.screen.lock().unwrap().set_display_offset(offset);
+                    self.screen().set_display_offset(offset);
                 }
                 if grab.hovered() || grab.dragged() {
                     return;
@@ -479,7 +1192,7 @@ impl TermApp {
 
         let response = ui.interact(grid, ui.id().with("grid"), egui::Sense::click_and_drag());
         let (columns, rows) = {
-            let screen = self.screen.lock().unwrap();
+            let screen = self.screen();
             (screen.columns(), screen.screen_lines())
         };
         let cell = |pos: Pos2| {
@@ -500,18 +1213,18 @@ impl TermApp {
                 let button = if lines > 0 { 64 } else { 65 };
                 for _ in 0..lines.unsigned_abs() {
                     let bytes = mouse_bytes(mode, button, col, row, true);
-                    let _ = self.session.write(&bytes);
+                    let _ = self.session().write(&bytes);
                 }
             } else if mode.contains(TermMode::ALT_SCREEN) {
-                // Alt-screen tanpa mouse reporting: wheel jadi tombol panah.
+                // Alt screen without mouse reporting: the wheel becomes arrow keys.
                 let seq: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
                 let mut bytes = Vec::new();
                 for _ in 0..lines.unsigned_abs() {
                     bytes.extend_from_slice(seq);
                 }
-                let _ = self.session.write(&bytes);
+                let _ = self.session().write(&bytes);
             } else {
-                self.screen.lock().unwrap().scroll(lines);
+                self.screen().scroll(lines);
             }
         }
 
@@ -533,7 +1246,7 @@ impl TermApp {
                 if pressed {
                     bytes.extend(mouse_bytes(mode, code, col, row, true));
                 }
-                // Drag = motion dengan tombol ditahan (kode 32 + tombol).
+                // Drag = motion with the button held (code 32 + button).
                 if down && delta != Vec2::ZERO && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
                 {
                     bytes.extend(mouse_bytes(mode, 32 + code, col, row, true));
@@ -543,14 +1256,13 @@ impl TermApp {
                 }
             }
             if !bytes.is_empty() {
-                let _ = self.session.write(&bytes);
+                let _ = self.session().write(&bytes);
             }
             return;
         }
 
-        // Hyperlink OSC 8: Ctrl+klik buka di browser. ponytail: belum ada sniffing
-        // URL polos di teks; tambah kalau memang diperlukan.
-        let link = self.screen.lock().unwrap().cell(row, col).hyperlink();
+        // OSC 8 hyperlink: Ctrl+click opens the browser (ponytail: no plain-URL sniffing).
+        let link = self.screen().cell(row, col).hyperlink();
         let mut opened_link = false;
         if let Some(link) = &link {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -561,23 +1273,31 @@ impl TermApp {
             }
         }
 
-        // Shift+drag memperluas seleksi yang sudah ada, bukan memulai yang baru.
+        // Middle click = paste the X11 primary selection (when the program does not use the mouse).
+        if !mode.intersects(TermMode::MOUSE_MODE)
+            && response.clicked_by(egui::PointerButton::Middle)
+        {
+            let primary = clipboard_read(true);
+            if !primary.is_empty() {
+                let _ = self.session().write(&paste_bytes(&primary, mode));
+            }
+            return;
+        }
+
+        // Shift+drag extends the existing selection instead of starting a new one.
         let shift = ui.input(|i| i.modifiers.shift);
-        let extending = shift && self.screen.lock().unwrap().has_selection();
+        let extending = shift && self.screen().has_selection();
         if response.drag_started() && !extending {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
-                self.screen
-                    .lock()
-                    .unwrap()
+                self.screen()
                     .selection_start(row, col, SelectionType::Simple);
             }
         } else if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
-                let mut screen = self.screen.lock().unwrap();
-                // Autoscroll: pointer di luar grid menyeret viewport 1 baris/frame,
-                // seleksi tetap menempel di baris tepi karena `cell` meng-clamp.
+                let mut screen = self.screen();
+                // Autoscroll: a pointer outside the grid shifts the viewport one line per frame.
                 if pos.y < grid.min.y {
                     screen.scroll(1);
                 } else if pos.y > grid.max.y {
@@ -585,24 +1305,23 @@ impl TermApp {
                 }
                 screen.selection_update(row, col);
             }
+        } else if response.drag_stopped() && let Some(text) = self.screen().selection_text() {
+            // Copy on select into the X11 primary selection so other apps can middle-click paste.
+            clipboard_write(&text, true);
         } else if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, _) = cell(pos);
-                self.screen
-                    .lock()
-                    .unwrap()
+                self.screen()
                     .selection_start(row, 0, SelectionType::Lines);
             }
         } else if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
-                self.screen
-                    .lock()
-                    .unwrap()
+                self.screen()
                     .selection_start(row, col, SelectionType::Semantic);
             }
         } else if response.clicked() && !opened_link {
-            self.screen.lock().unwrap().selection_clear();
+            self.screen().selection_clear();
         }
     }
 
@@ -661,7 +1380,7 @@ impl TermApp {
         self.palette.ansi[index]
     }
 
-    /// 16 ANSI, lalu 6×6×6 color cube, lalu 24 abu-abu (xterm).
+    /// 16 ANSI, then the 6x6x6 color cube, then 24 grays (xterm).
     fn indexed(&self, index: u8) -> Color32 {
         match index {
             0..=15 => self.palette.ansi[index as usize],
@@ -679,12 +1398,7 @@ impl TermApp {
 }
 
 
-/// Byte untuk PTY dari seluruh event satu frame, plus flag "salin seleksi ke
-/// clipboard".
-///
-/// `egui-winit` menerjemahkan Ctrl+C/X/V jadi `Copy`/`Cut`/`Paste` sebelum
-/// sampai ke sini, jadi batasnya digeser ke Shift: tanpa Shift = perilaku
-/// terminal (SIGINT/literal), dengan Shift = clipboard lokal.
+/// PTY bytes for one frame of events + a copy flag for the selection (Shift = local clipboard).
 fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
     let mut copy = false;
@@ -693,15 +1407,7 @@ fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (
             egui::Event::Copy if !modifiers.shift => bytes.extend_from_slice(b"\x03"),
             egui::Event::Cut if !modifiers.shift => bytes.extend_from_slice(b"\x18"),
             egui::Event::Copy | egui::Event::Cut => copy = true,
-            egui::Event::Paste(text) if modifiers.shift => {
-                if mode.contains(TermMode::BRACKETED_PASTE) {
-                    bytes.extend_from_slice(b"\x1b[200~");
-                    bytes.extend_from_slice(text.as_bytes());
-                    bytes.extend_from_slice(b"\x1b[201~");
-                } else {
-                    bytes.extend_from_slice(text.as_bytes());
-                }
-            }
+            egui::Event::Paste(text) if modifiers.shift => bytes.extend_from_slice(&paste_bytes(text, mode)),
             egui::Event::Paste(_) => bytes.push(0x16),
             event => bytes.extend(encode(event, mode)),
         }
@@ -709,33 +1415,44 @@ fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (
     (bytes, copy)
 }
 
-/// Buka URL lewat opener platform. ponytail: Linux saja (`xdg-open`); pakai crate
-/// `open` kalau macOS/Windows ikut disupport.
+/// Paste bytes; a program with bracketed paste gets the `ESC[200~/201~` wrapper.
+fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if mode.contains(TermMode::BRACKETED_PASTE) {
+        bytes.extend_from_slice(b"\x1b[200~");
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~");
+    } else {
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes
+}
+
+/// Open a URL through the platform opener (ponytail: Linux `xdg-open` only).
 fn open_link(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
 }
 
-/// Offset scrollback dari posisi y di track: atas track = baris paling lama,
-/// bawah = baris terbaru (offset 0).
+/// Scrollback offset from the y position: track top = oldest line, bottom = newest (offset 0).
 fn offset_from_y(y: f32, track: Rect, history: usize) -> usize {
     let frac = ((y - track.min.y) / track.height()).clamp(0.0, 1.0);
     ((1.0 - frac) * history as f32).round() as usize
 }
 
-/// Urutan mouse X10 atau SGR (kolom/baris 1-based, seperti protokol xterm).
+/// X10 or SGR mouse sequence (1-based column/row, per the xterm protocol).
 fn mouse_bytes(mode: TermMode, button: u8, col: usize, row: usize, press: bool) -> Vec<u8> {
     if mode.contains(TermMode::SGR_MOUSE) {
         let end = if press { 'M' } else { 'm' };
         format!("\x1b[<{};{};{}{end}", button, col + 1, row + 1).into_bytes()
     } else {
-        // X10 tidak bisa membedakan press/release dan mentok di 223.
+        // X10 cannot tell press from release and tops out at 223.
         let col = 33 + (col.min(222) as u8);
         let row = 33 + (row.min(222) as u8);
         vec![0x1b, b'[', b'M', 32 + button, col, row]
     }
 }
 
-/// Terjemahkan satu event egui jadi byte untuk PTY.
+/// Translate one egui event into PTY bytes.
 fn encode(event: &egui::Event, mode: TermMode) -> Vec<u8> {
     match event {
         egui::Event::Text(text) => text.as_bytes().to_vec(),
@@ -746,8 +1463,7 @@ fn encode(event: &egui::Event, mode: TermMode) -> Vec<u8> {
     }
 }
 
-/// Tombol non-teks + kombinasi Ctrl/Alt. Tombol biasa dibiarkan `None` supaya
-/// `Event::Text` yang mengirim (kalau tidak, satu ketikan jadi dua).
+/// Non-text keys + Ctrl/Alt; plain keys return `None` so `Event::Text` sends them.
 fn key_bytes(key: Key, modifiers: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     let application = mode.contains(TermMode::APP_CURSOR);
     let fixed: &[u8] = match key {
@@ -807,7 +1523,7 @@ fn key_char(key: Key) -> Option<char> {
     }
 }
 
-/// Ctrl+<char> mengikuti tabel ASCII control.
+/// Ctrl+<char> follows the ASCII control table.
 fn control_byte(ch: char) -> Option<u8> {
     match ch.to_ascii_lowercase() {
         'a'..='z' => Some(ch.to_ascii_lowercase() as u8 & 0x1f),
@@ -832,6 +1548,30 @@ mod tests {
             pressed: true,
             repeat: false,
             modifiers,
+        }
+    }
+
+    #[test]
+    fn tab_cycling_wraps_in_both_directions() {
+        assert_eq!(wrap_tab(0, 1, 3), 1);
+        assert_eq!(wrap_tab(2, 1, 3), 0);
+        assert_eq!(wrap_tab(0, -1, 3), 2);
+        assert_eq!(wrap_tab(0, 1, 1), 0);
+    }
+
+    /// `self.screen()` is one `MutexGuard`; two calls in one statement self-deadlock, so the window freezes.
+    #[test]
+    fn screen_lock_is_taken_at_most_once_per_line() {
+        for (n, line) in include_str!("ui.rs").lines().enumerate() {
+            let code = match line.split_once("//") {
+                Some((code, _)) => code,
+                None => line,
+            };
+            assert!(
+                code.matches("self.screen()").count() <= 1,
+                "baris {}: dua `self.screen()` = deadlock",
+                n + 1
+            );
         }
     }
 
@@ -931,15 +1671,15 @@ mod tests {
     #[test]
     fn scrollbar_position_maps_to_scrollback_offset() {
         let track = Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(8.0, 500.0));
-        assert_eq!(offset_from_y(500.0, track, 100), 0); // bawah = terbaru
-        assert_eq!(offset_from_y(100.0, track, 100), 100); // atas = paling lama
+        assert_eq!(offset_from_y(500.0, track, 100), 0); // bottom = newest
+        assert_eq!(offset_from_y(100.0, track, 100), 100); // top = oldest
         assert_eq!(offset_from_y(300.0, track, 100), 50);
-        assert_eq!(offset_from_y(9999.0, track, 100), 0); // clamp di luar track
+        assert_eq!(offset_from_y(9999.0, track, 100), 0); // clamped outside the track
     }
 }
 
 
-/// PPM P6: bisa dibaca ImageMagick tanpa menambah dependency PNG.
+/// PPM P6: ImageMagick reads it, so no PNG dependency.
 fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
     let [width, height] = image.size;
     let mut out = Vec::with_capacity(16 + width * height * 3);
@@ -950,8 +1690,7 @@ fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
-/// Tambahkan fallback CJK dari fontconfig supaya karakter di luar font bawaan
-/// egui tidak jadi tofu. Gagal senyap kalau `fc-list` / font tidak ada.
+/// CJK fallback font from fontconfig so non-Latin characters are not tofu.
 fn install_system_fallback(ctx: &egui::Context) {
     let Some(path) = cjk_font_path() else {
         return;
@@ -969,8 +1708,7 @@ fn install_system_fallback(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// `fc-match` mengembalikan font default yang belum tentu punya glyph CJK,
-/// jadi pakai `fc-list :lang=zh` (yang memang memfilter cakupan).
+/// `fc-match` can lack CJK glyphs, so use `fc-list :lang=zh` (coverage-filtered).
 fn cjk_font_path() -> Option<String> {
     let output = std::process::Command::new("fc-list")
         .args(["-f", "%{file}\n", ":lang=zh"])

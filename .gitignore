@@ -5,3 +5,6 @@ rework/tools/__pycache__/
 # Added by cargo
 
 /target
+/dist
+/packaging/build
+/packaging/.cache

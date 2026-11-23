@@ -1,0 +1,14 @@
+// Own statusbar (not a WindTerm asset), shaped like `statusbar.config`: an array
+// of `{type, init}`; `init` gets a `button` object and may change `text`.
+[
+  // `%1`/`%2` are Qt's `String.prototype.arg` from the engine prelude.
+
+  { "type": "button",
+    "init": "(b) => { b.text = qsTr('%1x%2').arg(window.rows).arg(window.columns); }" },
+  { "type": "button",
+    "init": "(b) => { b.text = view.keyMode === King.LocalMode ? 'Local' : 'Remote'; }" },
+  { "type": "button",
+    "init": "(b) => { b.text = view.protocolName; b.toolTip = qsTr('Session protocol'); }" },
+  { "type": "button",
+    "init": "(b) => { b.text = view.isConnected() ? qsTr('Connected') : qsTr('Disconnected'); }" },
+]

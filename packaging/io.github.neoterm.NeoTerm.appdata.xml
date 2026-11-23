@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.neoterm.NeoTerm</id>
+  <name>NeoTerm</name>
+  <summary>Terminal emulator with SSH, SFTP and telnet</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <url type="homepage">https://github.com/gylangsatria/neoterm</url>
+  <developer id="io.github.gylangsatria">
+    <name>gylangsatria</name>
+  </developer>
+  <description>
+    <p>
+      NeoTerm is a terminal emulator built on the alacritty terminal engine with
+      an egui/eframe renderer. It keeps only what a terminal needs: a correct
+      grid, reflow, scrollback, CJK text, and no toolbar bloat.
+    </p>
+    <p>Beyond a local shell it speaks:</p>
+    <ul>
+      <li>SSH, including chained jump hosts and host-key handling</li>
+      <li>SFTP, with list/stat/upload/download and a sequential transfer queue</li>
+      <li>Telnet, an RFC 854 subset with NAWS and TTYPE negotiation</li>
+      <li>Profiles with secrets encrypted by a PBKDF2 + AES-256-CBC master password</li>
+      <li>A tab bar, a statusbar written in JavaScript, and a QuickJS script engine</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">neoterm.desktop</launchable>
+  <provides>
+    <binary>neoterm</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

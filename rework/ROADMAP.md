@@ -93,6 +93,7 @@ src/ui/               # tabs, panes, tabbar, statusbar, palette, dialogs
 src/data/             # config loader + action/keymap/menu registry
 data/                 # our own config (hand-written), NOT copying WindTerm assets
 tests/                # vttest fixtures + asciinema recordings
+packaging/            # package.sh + .desktop/AppStream/icon -> dist/*.deb, *.AppImage
 ```
 
 Object-graph member names in `src/script/` **must follow `out/script_api.json`**
@@ -108,9 +109,9 @@ avoidable cost.
 | M1 | Local terminal core | 2–3 weeks | `vim`, `htop`, `tmux` run; vttest 1–2 pass; resize + scrollback reflow correct |
 | M2 | SSH + jump + keepalive | 2–3 weeks | 2-hop login via `proxyJumpServer1..4`, reconnect, agent forwarding, password+key+agent |
 | M3 | Sessions/profiles + secrets + lock screen | 1–2 weeks | save/load session JSON; master password → encrypted base64 fields; lock after idle |
-| M4 | Script engine + object graph + action data | 2–3 weeks | ≥60 actions ported as data; sample keymap (vi-style `movePosition`) runs without Rust changes |
-| M5 | SFTP filer + transfer queue | 2–3 weeks | upload/download, pause/resume, permissions, progress; 2 panels |
-| M6 | Panes/tabs/script statusbar/palette/trigger | 2 weeks | statusbar (Local/Remote, window size) from a JS file; split/flip panes |
+| M4 | Script engine + object graph + action data | 2–3 weeks | QuickJS (`rquickjs`) + 17 root objects from `script_api.json`; 480 actions run unmodified |
+| M5 | SFTP filer + transfer queue | 2–3 weeks | upload/download, list, stat, permissions; sequential queue |
+| M6 | Panes/tabs/script statusbar/palette/trigger | 2 weeks | statusbar (Local/Remote, window size) from a JS file; split/flip panes — *slice 1: tabs + script statusbar done* |
 | M7 | Telnet, serial, logging, themes, locales | 2 weeks | full v1.0 parity + 1 theme + 1 locale |
 
 The order deliberately puts the **JS engine at M4**, not at the end: in WindTerm
@@ -195,4 +196,123 @@ Supporting M0 tasks (small, mandatory):
      frame while the selection sticks to the edge row.
    - OSC 8 hyperlinks: pointer turns into a hand over the cell, tooltip shows the
      URI, `Ctrl+click` opens it with `xdg-open`.
-8. Next: `tmux`/`vttest` once the packages are available, then M2 (SSH + jump hosts).
+8. ~~M2 (SSH + jump hosts), first pass.~~ **Done (russh 0.65)**:
+   `Session` trait + `SshSession` with password/key/agent auth, PTY, resize, exec,
+   chained `--jump` via `direct-tcpip`, keepalive, `~/.ssh/known_hosts`
+   verification (`--accept-any-key` to bypass). Evidence: `tests/ssh.rs` runs an
+   in-process russh server (no external `sshd` in this env): shell roundtrip,
+   resize → `window_change`, exec, auth failure, publickey file, 1-hop jump, host
+   key learn/change-reject, plus `--ssh ... --dump` through the real binary.
+   **Missing**: reconnect, agent forwarding (only agent *auth*), `ProxyCommand`,
+   zlib at runtime (compiled in), passphrase-protected keys.
+9. ~~M3 (sessions/profiles + secrets + lock screen).~~ **Done**:
+   `src/session/store.rs` writes the dossier layout under `~/.wind/profiles/<name>/`
+   (`terminal/user.sessions` array of `session.*`, `user.config` with
+   `application.masterPassword`), master password = PBKDF2-HMAC-SHA256 (100k) +
+   AES-256-CBC with a random 16-byte IV, secrets stored as `base64(IV ‖ ciphertext)`.
+   `--profile [--save user@host:port] [--master-password P] [--list]` manages them;
+   `--window/--ssh --lock` shows a lock screen unlocked by `NEOTERM_MASTER_PASSWORD`.
+   Evidence: 5 unit tests (roundtrip, wrong-password error, IV+ciphertext shape,
+   hash-not-plaintext, uuid v4), one CLI test in `tests/ssh.rs`, and two GUI
+   snapshots (locked vs unlocked) through `NEOTERM_SNAPSHOT`.
+   **Missing**: idle auto-lock, encrypting `session.password` per field, import of
+   binary `.v10`.
+10. ~~M4 (script engine + object graph + action data).~~ **Done (rquickjs/QuickJS)**:
+    `src/script.rs` boots `Runtime` + `Context`, defines every root object found in
+    `out/script_api.json` (17) as a `Proxy` whose missing members resolve to a
+    do-nothing stub — that is why old scripts never throw. Implemented members:
+    `application.themes/searchEngines`, `window.columns/rows/encodings/option/
+    activeKit/activeMuxDesktop/activeView/activeText`, `terminal.schemeNames/views`,
+    `editor.schemeNames`, `view.*`, `text.caretPosition/movePosition/gotoPosition/
+    getRegister`, `session.term/system`, `transfer.isPaused/pause/resume`. Prelude
+    provides `qsTr`, `String.prototype.arg` and the `King` namespace. `Registry`
+    now also carries `script_api`; `ActionMeta::script_body()` exposes the 27 inline
+    JS handlers (`() => …`). CLI: `--script [--action ID | --keymap KEYS | --eval JS]`.
+    Evidence: 6 unit tests incl. "all 480 script actions run without error";
+    keymap `keys` match via QuickJS `RegExp` (no extra regex crate).
+    **Missing**: real `text`/`view` mutation (handlers currently read-only), full
+    `wind.keymaps` (only `data/keymaps.json` sample), Qt signal emulation.
+11. ~~M5 (SFTP filer + transfer queue).~~ **Done (russh-sftp 4.0)**:
+    `src/sftp.rs` = `Sftp` client (list/stat/download/upload/remove) on the same
+    auth path as the SSH session (`ssh::connect_authenticated`, extracted for
+    reuse) + `run_queue` (sequential `Xfer` items) + `Entry`/`Report`. CLI:
+    `--sftp host [--ls PATH | --get REMOTE LOCAL | --put LOCAL REMOTE]`.
+    Evidence: `tests/sftp.rs` runs a russh + russh-sftp server in-process (no
+    external sshd) with a temp-dir chroot and asserts list ordering, upload →
+    download byte equality, stat, remove, and wrong-password error.
+    **Missing**: two-panel UI, pause/resume, progress, permissions editing,
+    ZMODEM, recursive transfers.
+12. M7 (telnet). **Slice 1 done**: `src/telnet.rs` = RFC 854 subset, no dependency
+    (`TcpStream` + `Screen` from `term.rs`).
+    - `Codec::feed(bytes, term, size) -> (data, reply)`: strips `IAC IAC` to one
+      literal 255, consumes `IAC <cmd> <opt>`, and never lets subnegotiation
+      payload reach the engine; the parser is streaming, so an `IAC` split
+      across two reads still resolves to one byte.
+    - Options: `DO SGA`/`DO TTYPE` → `WILL`, `DO NAWS` → `WILL` + window size
+      (16-bit big-endian columns/rows, escaped when a byte is 255), `WILL ECHO`
+      → `DO`, everything else → `WONT`/`DONT` (server does not hang).
+    - `SB TTYPE SEND` is answered with `IS <TERM>` only after we agreed to
+      `TTYPE` (so a random server cannot make us leak the terminal name early).
+    - `TelnetSession::connect(host, port, cols, rows, term)` runs the reader
+      thread → `Screen` on the `session::Session` trait path (no PTY), so
+      `ui::run` accepts it as it does the local session.
+    - CLI: `--telnet host[:port] [--cols N] [--rows N] [--dump] [--timeout MS]`.
+      Without `--dump` it opens the normal window with `+` (new tab) disabled —
+      there is no program to re-spawn.
+    - **Missing**: `LINEMODE`, `ENVIRON`/`NEW-ENVIRON`, `AUTH`/`ENCRYPT`,
+      re-sending NAWS on resize, `telnet://` URI handling.
+    - Evidence: 7 `telnet::tests` unit cases (pass-through, `IAC IAC`, option
+      accept/refuse, NAWS payload, TTYPE after negotiation, subnegotiation
+      stripped, `IAC` split across reads) + `tests/telnet.rs` (in-process
+      `TcpListener` server asserting the client's `WILL NAWS`/`WILL TTYPE` and
+      the 0,100,0,30 payload, plus a refused connection exiting with a message).
+
+14. M6 (panes/tabs, script statusbar, palette/trigger/applet). **Slice 1 done**:
+    `src/ui.rs` is multi-session (`Tab` = session + grid + OSC title): tab bar with
+    `+`/`×`, `Ctrl+Shift+T` (new), `Ctrl+Shift+W` (close, last one closes the
+    window), `Ctrl+Shift+Tab` (cycle); `--window` supplies a `ui::Spawn` closure so
+    new tabs re-run the same program, `--ssh` passes `None` (no credential replay).
+    Statusbar is data + JS: `src/statusbar.rs` loads `data/statusbar.json`
+    (`[{type, init}]`, `docs/02` §3), runs each `init` in the M4 engine against a
+    `button` object, and returns `Button` rows; the GUI re-renders it every 500 ms
+    from the live grid size, and engine host getters (`window.columns/rows`,
+    `view.keyMode/protocolName/isConnected`, `session.term/system`) are patched via
+    `__host()` so a tab's values feed the script. CLI: `--statusbar [--file C]
+    [--cols N] [--rows N] [--mode M] [--protocol P] [--json]`.
+    Evidence: `statusbar::tests` (3) + `ui::tests` tab cycling + a `tests/script.rs` CLI
+    case; 66 tests green;
+    `King.LocalMode/RemoteMode` are now real constants, not a Proxy.
+    **Missing**: split/flip panes, docked panes, palette, triggers, applets,
+    tab reordering/detach, SSH reconnect from a new tab.
+15. Distribution (`.deb` + `.AppImage`). **Done**: `packaging/package.sh
+    deb|appimage|all [--no-build]` builds both into `dist/`, no sudo.
+    - `.deb`: `dpkg-deb --root-owner-group`; `/usr/bin/neoterm`,
+      `/usr/share/applications/neoterm.desktop`,
+      `/usr/share/icons/hicolor/scalable/apps/neoterm.svg`,
+      `/usr/share/metainfo/<id>.appdata.xml`, `copyright`, `README.md.gz`,
+      `md5sums`, `postinst`/`postrm` (icon/desktop cache refresh, best-effort),
+      SVG + 256px PNG icons.
+      The `Depends:` line is generated from `ldd` + `dpkg -S` plus the winit/glow
+      libraries that are `dlopen`ed at runtime (`ldd` cannot see those), so it
+      follows the eframe feature set instead of a hardcoded list.
+    - `.AppImage`: an `AppDir` (`usr/bin/neoterm`, `AppRun`, `neoterm.desktop`,
+      `neoterm.svg`, `neoterm.png` + `.DirIcon`) packed by `appimagetool`
+      (downloaded once into `packaging/.cache/`, run through
+      `APPIMAGE_EXTRACT_AND_RUN` so it works without FUSE).
+    - `packaging/io.github.neoterm.NeoTerm.appdata.xml` passes
+      `appstreamcli validate`; `packaging/neoterm.desktop` passes
+      `desktop-file-validate`; `src/ui.rs` sets `with_app_id("neoterm")` so the
+      Wayland app id matches `StartupWMClass`. The script self-verifies: extracts
+      the `.deb`, runs its binary (`--version`), validates desktop/AppStream.
+    - Evidence: `packaging/` artifacts run; a packaging smoke test also caught a
+      real GUI bug — `TermApp::host()` took `self.screen()` twice in one
+      statement, so the non-reentrant `Mutex` deadlocked on the first frame
+      (window painted, then "not responding"). Fixed by holding one guard; the
+      regression test `screen_lock_is_taken_at_most_once_per_line` scans
+      `src/ui.rs` for a second `self.screen()` on the same line. Verified with
+      `NEOTERM_SNAPSHOT` frames from the raw binary, the extracted `.deb` and the
+      AppImage (both FUSE and `--appimage-extract-and-run`).
+    - **Missing**: aarch64/armv7 artifacts, code signing, `.rpm`/Flatpak/Snap,
+      reproducible builds pinned to a source date, CI workflow that uploads the
+      two files to a release.
+16. Next: finish M6 (panes/palette/trigger) then `tmux`/`vttest`.

@@ -17,22 +17,29 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
 | Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll), `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
+| Sessions & secrets | JSON profiles under `~/.wind/profiles/<name>/` (`--profile`), master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |
+| Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
+| SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove (`--sftp`) |
+| Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
+| Tabs & statusbar | script-free tabs (`Ctrl+Shift+T/W/Tab`) with per-tab title/grid; statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
-Not there yet: tabs/split panes, SSH/SFTP, saved sessions, script engine. Full
-list and cut list in ROADMAP §1.
+Not there yet: split panes, docked panes, command palette, triggers/applets, ZMODEM,
+serial. Full list and cut list in ROADMAP §1.
 
 ## Build & run
 
-Requires Rust ≥ 1.85 (edition 2024) and a graphical session (X11/Wayland).
+Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical session (X11/Wayland).
 
 ```bash
 cargo build --release
-cargo test                          # 30 tests, no framework
+cargo test                          # 73 tests, no framework
 
 ./target/release/neoterm            # usage
+./target/release/neoterm --version                      # 0.1.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
+./target/release/neoterm --window --lock -- tmux        # lock screen first
 ```
 
 Headless verification (used by tests/CI):
@@ -43,6 +50,48 @@ neoterm --replay corpus.bin --cols 80 --rows 24     # render recorded bytes
 neoterm --record --input keys --timeout 3000 -- htop # run + dump the screen
 ```
 
+Sessions and secrets (M3):
+
+```bash
+neoterm --profile --master-password P          # set master password for profile "default"
+neoterm --profile --save user@host:2222        # append a session to the profile
+neoterm --profile --list                       # uuid, label, user@host:port
+neoterm --window --lock -- tmux                # lock screen; unlock with NEOTERM_MASTER_PASSWORD
+```
+
+A non-empty `NEOTERM_MASTER_PASSWORD` that matches the profile unlocks at startup
+(used by CI snapshots); otherwise the lock screen asks for it interactively. The
+password is read from the environment, never from `argv`.
+
+Script engine and SFTP (M4/M5), statusbar and telnet (M6/M7):
+
+```bash
+neoterm --script                                    # list the 17 root objects
+neoterm --script --action Application.ThemeList      # run one dossier action
+neoterm --script --keymap gg                         # match a keymap and run its script
+neoterm --script --eval "text.caretPosition"         # raw JS, same object graph
+
+neoterm --sftp host --ls /                          # list a remote directory
+neoterm --sftp host --get /etc/hosts ./hosts        # download
+neoterm --sftp host --put ./hosts /tmp/hosts        # upload
+
+neoterm --telnet host:23                            # telnet session (no external lib)
+neoterm --telnet host --dump --timeout 500           # capture the grid as text
+
+neoterm --statusbar                                  # statusbar buttons as one line
+neoterm --statusbar --cols 120 --rows 40 --mode Remote --protocol SSH --json
+neoterm --statusbar --file bar.json                  # render your own config
+```
+
+The statusbar is JS, not Rust: `data/statusbar.json` is an array of
+`{type, init}` and every `init` receives a `button` object (`docs/02` §3). The
+line updates live in the GUI every 500 ms from the real window size; each tab is
+cell count for `window.columns`/`window.rows`.
+
+The object graph follows `rework/out/script_api.json` names verbatim; every member
+that is not implemented yet resolves to a harmless stub, so old scripts do not
+throw. Keymap `keys` are matched with QuickJS `RegExp` (no extra regex crate).
+
 `NEOTERM_SNAPSHOT=out.ppm neoterm --window` writes one PPM frame and exits
 (`NEOTERM_SNAPSHOT_FRAME=N` picks the frame), so the renderer can be checked
 without a host screenshot tool.
@@ -51,11 +100,42 @@ without a host screenshot tool.
 
 | Path | Contents |
 |---|---|
-| `src/data.rs` | JSONC loader + action/option registry (bundled via `include_str!`) |
+| `src/data.rs` | JSONC loader + action/option/script-api registry (bundled via `include_str!`) |
 | `src/term.rs` | `Screen` wrapper: feed, resize, scroll, mode, selection, cursor |
 | `src/pty.rs` | local PTY session + reader thread |
-| `src/ui.rs` | egui renderer, keyboard encoder, mouse/clipboard |
+| `src/ssh.rs` | SSH session (russh): auth, PTY, jump hosts, host keys |
+| `src/script.rs` | QuickJS engine, `script_api` object graph, action/keymap runner |
+| `src/sftp.rs` | SFTP client + sequential transfer queue |
+| `src/telnet.rs` | telnet codec (RFC 854 subset) + session on `TcpStream` |
+| `src/statusbar.rs` | script statusbar: config items → JS `init` → `Button` |
+| `src/session/store.rs` | profiles, saved sessions (JSON), PBKDF2 + AES-256-CBC secrets |
+| `data/keymaps.json` | NeoTerm's own keymap data (no WindTerm assets) |
+| `data/statusbar.json` | NeoTerm's own statusbar config (JS `init` per button) |
+| `src/ui.rs` | egui renderer, tabs, keyboard encoder, mouse/clipboard, lock screen |
 | `rework/` | WindTerm dossier + `ROADMAP.md` + `out/*.json` data |
+| `packaging/` | `.deb`/`.AppImage` script, `.desktop`, AppStream XML, SVG + PNG icon |
+
+## Packaging
+
+`.deb` (Debian/Ubuntu/elementary) and `.AppImage` (any glibc x86_64 distro) are
+built by one script; output lands in `dist/`.
+
+```bash
+packaging/package.sh all          # build release, then .deb + .AppImage
+packaging/package.sh deb          # .deb only
+packaging/package.sh appimage --no-build   # reuse target/release/neoterm
+sudo dpkg -i dist/neoterm_0.1.0_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.1.0_x86_64.AppImage && ./dist/neoterm_0.1.0_x86_64.AppImage
+```
+
+The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow
+libraries that are `dlopen`ed at runtime, which `ldd` cannot see), and installs
+`/usr/bin/neoterm`, a `.desktop` entry, SVG + 256px PNG icons and AppStream
+metadata. The AppImage bundles the binary plus `AppRun`, `.desktop`, `.DirIcon`
+(PNG) and metadata; `appimagetool` is downloaded once into `packaging/.cache/`
+and run through `APPIMAGE_EXTRACT_AND_RUN` so it works without FUSE. The script
+verifies both artifacts at the end (extracts the `.deb`, runs the binary inside,
+validates the `.desktop` and AppStream files).
 
 ## License
 

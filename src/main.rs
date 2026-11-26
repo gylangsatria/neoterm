@@ -188,7 +188,7 @@ fn window(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::E
             .map(|session| Box::new(session) as Box<dyn Session>)
             .map_err(|error| error.to_string())
     });
-    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn))?;
+    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn), Some(ssh_spawn(false)))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -462,7 +462,13 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
 
     if !opts.dump {
         // No `spawn`: SSH reconnect needs credentials, so the tab bar `+` is disabled.
-        ui::run(Box::new(session), lock_screen(lock), "SSH", None)?;
+        ui::run(
+            Box::new(session),
+            lock_screen(lock),
+            "SSH",
+            None,
+            Some(ssh_spawn(opts.accept_any_key)),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(path) = &opts.input {
@@ -473,6 +479,38 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     let screen = session.screen();
     println!("{}", screen.lock().unwrap().dump());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Factory that opens a saved session as a new SSH tab (sidebar Sessions); `AcceptAny` skips host-key checks.
+fn ssh_spawn(accept_any_key: bool) -> ui::SshSpawn {
+    std::sync::Arc::new(move |stored: &StoredSession| {
+        let auth = if !stored.password.is_empty() {
+            ssh::Auth::Password(stored.password.clone())
+        } else if !stored.key.is_empty() {
+            ssh::Auth::KeyFile(stored.key.clone())
+        } else {
+            ssh::Auth::Agent
+        };
+        let endpoint = ssh::Endpoint {
+            host: stored.target.clone(),
+            port: stored.port,
+            user: stored.user.clone(),
+            auth,
+        };
+        let config = ssh::SshConfig {
+            term: stored.term.clone(),
+            keepalive: std::time::Duration::from_secs(30),
+            command: None,
+            host_keys: if accept_any_key {
+                ssh::HostKeys::AcceptAny
+            } else {
+                ssh::HostKeys::default()
+            },
+        };
+        let session = ssh::SshSession::connect(&[], &endpoint, 80, 24, &config)
+            .map_err(|error| error.to_string())?;
+        Ok(Box::new(session) as Box<dyn Session>)
+    })
 }
 
 /// `[user@]host[:port]`; other fields (key/password) are inherited from CLI flags.
@@ -573,7 +611,13 @@ fn telnet_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = telnet::TelnetSession::connect(&host, port, opts.columns, opts.rows, &term)?;
     if !args.iter().any(|arg| arg == "--dump") {
         // No `spawn`: telnet needs a host, so the tab bar `+` is disabled.
-        ui::run(Box::new(session), lock_screen(opts.lock), "Telnet", None)?;
+        ui::run(
+            Box::new(session),
+            lock_screen(opts.lock),
+            "Telnet",
+            None,
+            Some(ssh_spawn(false)),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     std::thread::sleep(opts.timeout);

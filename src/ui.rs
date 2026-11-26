@@ -70,11 +70,16 @@ impl LockState {
 /// Session factory for new tabs (Ctrl+Shift+T); `Err` means the tab cannot open.
 pub type Spawn = Box<dyn Fn(Option<String>) -> Result<Box<dyn Session>, String>>;
 
+/// Opens a saved session as a new tab (sidebar Sessions); `Err` = the connection failed.
+pub type SshSpawn =
+    std::sync::Arc<dyn Fn(&crate::session::store::StoredSession) -> Result<Box<dyn Session>, String>>;
+
 pub fn run(
     session: Box<dyn Session>,
     lock: Option<(Profile, String)>,
     protocol: &str,
     spawn: Option<Spawn>,
+    ssh_spawn: Option<SshSpawn>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let lock = lock.map(|(profile, password)| LockState::new(profile, &password));
     let protocol = protocol.to_owned();
@@ -89,7 +94,7 @@ pub fn run(
     eframe::run_native(
         "neoterm",
         options,
-        Box::new(move |cc| Ok(Box::new(TermApp::new(session, lock, protocol, spawn, cc)))),
+        Box::new(move |cc| Ok(Box::new(TermApp::new(session, lock, protocol, spawn, ssh_spawn, cc)))),
     )?;
     Ok(())
 }
@@ -143,6 +148,7 @@ enum MenuCommand {
     FullScreen(bool),
     Theme(String),
     Palette,
+    ToggleSidebar,
     About,
     Quit,
     Script(String),
@@ -177,6 +183,14 @@ const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
 fn find_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0xd0, 0x90, 0x20, 0xa0)
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarMode {
+    Sessions,
+    Explorer,
+    History,
+}
+
 
 /// One tab: a session + its own grid (M6 tabs).
 struct Tab {
@@ -221,6 +235,34 @@ struct TermApp {
     find_range: Option<(i32, usize, i32, usize)>,
     /// Lock screen; `None` = unlocked from the start. See `LockState`.
     lock: Option<LockState>,
+    /// WindTerm-style left sidebar: sessions / file explorer / command history.
+    sidebar_open: bool,
+    sidebar_mode: SidebarMode,
+    profile: Profile,
+    sessions: Vec<crate::session::store::StoredSession>,
+    /// Directory listed by the explorer pane + its entries `(name, is_dir)`.
+    explorer_path: String,
+    explorer_entries: Vec<(String, bool)>,
+    explorer_error: Option<String>,
+    /// Command history (from the shell history file) + filter query.
+    history: Vec<String>,
+    history_query: String,
+    /// Opens a saved session as a new tab; `None` when the app cannot SSH.
+    ssh_spawn: Option<SshSpawn>,
+    /// Add/edit form for a saved session; `None` = the form is closed.
+    session_form: Option<SessionForm>,
+}
+
+/// Add/edit dialog state for one saved session (`uuid` empty = new).
+#[derive(Default, Clone)]
+struct SessionForm {
+    uuid: String,
+    label: String,
+    host: String,
+    user: String,
+    port: String,
+    password: String,
+    error: Option<String>,
 }
 
 impl TermApp {
@@ -375,6 +417,9 @@ impl TermApp {
             "Editor.SelectAll" | "Terminal.SelectAll" => Some(MenuCommand::SelectAll),
             "Help.About" => Some(MenuCommand::About),
             "Application.Exit" => Some(MenuCommand::Quit),
+            "Window.TogglePaneFiler" | "Window.ShowPaneFiler" | "Dock.TogglePaneFiler" => {
+                Some(MenuCommand::ToggleSidebar)
+            }
             _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
                 Some(MenuCommand::FullScreen(self.fullscreen))
             }
@@ -420,6 +465,7 @@ impl TermApp {
                 self.palette_open = true;
                 self.palette_query.clear();
             }
+            MenuCommand::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             MenuCommand::SelectAll => {
                 let (rows, columns) = {
                     let screen = self.screen();
@@ -538,6 +584,14 @@ impl TermApp {
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    // MobaXterm-style toolbar toggle for the sidebar.
+                    if ui
+                        .add(egui::Button::new("☰").selected(self.sidebar_open))
+                        .on_hover_text("show/hide sidebar (Ctrl+Shift+B)")
+                        .clicked()
+                    {
+                        self.sidebar_open = !self.sidebar_open;
+                    }
                     let (mut select, mut close) = (None, None);
                     for (index, tab) in self.tabs.iter().enumerate() {
                         let label = if tab.title.is_empty() {
@@ -576,12 +630,372 @@ impl TermApp {
                 ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
             });
     }
+    /// Left sidebar (MobaXterm style): a vertical icon rail + the active pane.
+    fn side_bar(&mut self, ctx: &egui::Context) {
+        if !self.sidebar_open {
+            return;
+        }
+        egui::SidePanel::left("sidebar")
+            .resizable(true)
+            .default_width(260.0)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        self.rail_button(ui, SidebarMode::Sessions, "🗂", "Sessions");
+                        self.rail_button(ui, SidebarMode::Explorer, "📁", "Explorer");
+                        self.rail_button(ui, SidebarMode::History, "🕘", "History");
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_min_width(190.0);
+                        match self.sidebar_mode {
+                            SidebarMode::Sessions => self.ui_sessions(ui),
+                            SidebarMode::Explorer => self.ui_explorer(ui),
+                            SidebarMode::History => self.ui_history(ui),
+                        }
+                    });
+                });
+            });
+        self.session_editor(ctx);
+    }
+
+    /// One rail icon; the active pane is highlighted.
+    fn rail_button(&mut self, ui: &mut egui::Ui, mode: SidebarMode, icon: &str, tip: &str) {
+        let active = self.sidebar_mode == mode;
+        if ui.add(egui::Button::new(icon).selected(active)).on_hover_text(tip).clicked() {
+            self.sidebar_mode = mode;
+        }
+    }
+
+    fn ui_sessions(&mut self, ui: &mut egui::Ui) {
+        let mut connect = None;
+        let mut edit = None;
+        let mut remove = None;
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Sessions").strong());
+            if ui.small_button("＋ New").clicked() {
+                self.session_form = Some(SessionForm::default());
+            }
+        });
+        if self.ssh_spawn.is_none() {
+            ui.weak("SSH tidak tersedia untuk sesi ini.");
+        }
+        ui.separator();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for session in &self.sessions {
+                ui.horizontal(|ui| {
+                    if ui.button(&session.label).on_hover_text(&session.target).clicked() {
+                        connect = Some(session.clone());
+                    }
+                    if ui.small_button("✎").on_hover_text("edit").clicked() {
+                        edit = Some(session.clone());
+                    }
+                    if ui.small_button("🗑").on_hover_text("delete").clicked() {
+                        remove = Some(session.uuid.clone());
+                    }
+                });
+            }
+            if self.sessions.is_empty() {
+                ui.weak("Belum ada session. Klik New untuk menambah.");
+            }
+        });
+
+        if let Some(session) = connect {
+            self.open_session(&session);
+        }
+        if let Some(session) = edit {
+            self.session_form = Some(SessionForm {
+                uuid: session.uuid.clone(),
+                label: session.label.clone(),
+                host: session.target.clone(),
+                user: session.user.clone(),
+                port: session.port.to_string(),
+                password: String::new(),
+                error: None,
+            });
+        }
+        if let Some(uuid) = remove {
+            self.sessions.retain(|s| s.uuid != uuid);
+            let _ = self.profile.save_sessions(&self.sessions);
+        }
+    }
+
+    fn ui_explorer(&mut self, ui: &mut egui::Ui) {
+        let cwd = self.screen().events().cwd();
+        if !cwd.is_empty() && cwd != self.explorer_path {
+            self.explorer_path = cwd;
+            self.refresh_explorer();
+        }
+
+        let mut navigate: Option<Option<String>> = None;
+        ui.horizontal(|ui| {
+            if ui.small_button("⬆").on_hover_text("parent folder").clicked() {
+                navigate = Some(
+                    std::path::Path::new(&self.explorer_path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                );
+            }
+            ui.label(egui::RichText::new(short_path(&self.explorer_path)).strong())
+                .on_hover_text(&self.explorer_path);
+            if ui.small_button("⟳").clicked() {
+                self.refresh_explorer();
+            }
+        });
+
+        if let Some(err) = &self.explorer_error {
+            ui.colored_label(Color32::LIGHT_RED, err);
+        }
+
+        let mut action = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (name, is_dir) in &self.explorer_entries {
+                let icon = if *is_dir { "📁" } else { "📄" };
+                if ui.selectable_label(false, format!("{icon} {name}")).clicked() {
+                    action = Some((name.clone(), *is_dir));
+                }
+            }
+        });
+
+        if let Some((name, is_dir)) = action {
+            let path = std::path::Path::new(&self.explorer_path).join(&name);
+            let path = path.to_string_lossy().into_owned();
+            if is_dir {
+                navigate = Some(Some(path));
+            } else if ui.input(|i| i.modifiers.shift) {
+                let _ = self.session().write(format!("'{path}'\n").as_bytes());
+            }
+        }
+
+        if let Some(target) = navigate {
+            if let Some(target) = target {
+                // `cd` the shell too, so the Explorer and the grid stay in sync.
+                let _ = self.session().write(format!("cd '{target}'\n").as_bytes());
+                self.explorer_path = target;
+            }
+            self.refresh_explorer();
+        }
+    }
+
+    /// Open a saved session as a new tab through the SSH factory.
+    fn open_session(&mut self, session: &crate::session::store::StoredSession) {
+        let Some(ssh_spawn) = self.ssh_spawn.clone() else {
+            return;
+        };
+        match ssh_spawn(session) {
+            Ok(opened) => {
+                let title = session.label.clone();
+                self.tabs.push(Tab { screen: opened.screen(), session: opened, title });
+                self.active = self.tabs.len() - 1;
+            }
+            Err(error) => {
+                self.status_line = format!("{}: {error}", session.label);
+                self.status_at = Instant::now();
+            }
+        }
+    }
+
+    /// Add/edit dialog; writes the session into the profile and refreshes the list.
+    fn session_editor(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.session_form.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new(if form.uuid.is_empty() { "New session" } else { "Edit session" })
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Label");
+                    ui.text_edit_singleline(&mut form.label);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Host");
+                    ui.text_edit_singleline(&mut form.host);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("User");
+                    ui.text_edit_singleline(&mut form.user);
+                    ui.label("Port");
+                    ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(52.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Password");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.password)
+                            .password(true)
+                            .desired_width(150.0),
+                    );
+                });
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.horizontal(|ui| {
+                    save = ui.button("Save").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+                cancel |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            });
+
+        if save {
+            if let Err(error) = self.store_session(&mut form) {
+                form.error = Some(error);
+                self.session_form = Some(form);
+            } else {
+                self.reload_sessions();
+            }
+            return;
+        }
+        if !open || cancel {
+            return;
+        }
+        self.session_form = Some(form);
+    }
+
+    /// Validate + persist one form (`Ok` even when the password is not sealed).
+    fn store_session(&mut self, form: &mut SessionForm) -> Result<(), String> {
+        if form.host.trim().is_empty() {
+            return Err("host wajib diisi".to_owned());
+        }
+        if form.uuid.is_empty() {
+            form.uuid = crate::session::store::uuid();
+        }
+        let mut session = crate::session::store::StoredSession {
+            uuid: form.uuid.clone(),
+            label: if form.label.trim().is_empty() {
+                form.host.trim().to_owned()
+            } else {
+                form.label.trim().to_owned()
+            },
+            protocol: "ssh".to_owned(),
+            system: "linux".to_owned(),
+            target: form.host.trim().to_owned(),
+            port: form.port.trim().parse().unwrap_or(22),
+            user: form.user.trim().to_owned(),
+            term: "xterm-256color".to_owned(),
+            password: form.password.clone(),
+            ..Default::default()
+        };
+        // A password needs the master password to be sealed; without one it is dropped, not stored plain.
+        if !session.password.is_empty()
+            && let Some(key) = std::env::var("NEOTERM_MASTER_PASSWORD").ok()
+        {
+            self.profile
+                .seal_secrets(std::slice::from_mut(&mut session), &key)
+                .map_err(|error| error.to_string())?;
+        } else {
+            session.password.clear();
+        }
+
+        match self.sessions.iter_mut().find(|s| s.uuid == session.uuid) {
+            Some(existing) => *existing = session,
+            None => self.sessions.push(session),
+        }
+        self.profile.save_sessions(&self.sessions).map_err(|error| error.to_string())
+    }
+
+
+    fn ui_history(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("filter history…"));
+        let query = self.history_query.to_lowercase();
+        let mut to_send = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for line in self.history.iter().rev() {
+                if (query.is_empty() || line.to_lowercase().contains(&query))
+                    && ui.selectable_label(false, line).clicked()
+                {
+                    to_send = Some(format!("{line}\n"));
+                }
+            }
+        });
+
+        if let Some(cmd) = to_send {
+            let _ = self.session().write(cmd.as_bytes());
+        }
+    }
+
+    fn reload_sessions(&mut self) {
+        if let Ok(sessions) = self.profile.load_sessions() {
+            self.sessions = sessions;
+        }
+    }
+
+    fn load_history(&mut self) {
+        // Last commands from the login shell's history; newest last (shown reversed).
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let home = std::path::Path::new(&home);
+        let file = match std::env::var("SHELL") {
+            Ok(shell) if shell.ends_with("zsh") => home.join(".zsh_history"),
+            _ => home.join(".bash_history"),
+        };
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        // zsh writes `: <ts>:<dur>;cmd`; strip that prefix and the `#<ts>` lines bash adds.
+        self.history = text
+            .lines()
+            .filter_map(|line| {
+                let line = match line.strip_prefix(": ") {
+                    Some(rest) if rest.contains(";") => &rest[rest.find(';')? + 1..],
+                    _ => line,
+                };
+                (!line.is_empty() && !line.starts_with('#')).then(|| line.to_owned())
+            })
+            .collect();
+    }
+
+    fn refresh_explorer(&mut self) {
+        let path = std::path::Path::new(&self.explorer_path);
+        match std::fs::read_dir(path) {
+            Ok(entries) => {
+                self.explorer_entries = entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| {
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            e.file_type().map(|t| t.is_dir()).unwrap_or(false),
+                        )
+                    })
+                    .collect();
+                self.explorer_entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                self.explorer_error = None;
+            }
+            Err(err) => self.explorer_error = Some(err.to_string()),
+        }
+    }
+
+
 }
 
 
 /// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Shift+Tab).
 fn wrap_tab(active: usize, step: isize, count: usize) -> usize {
     (active as isize + step).rem_euclid(count as isize) as usize
+}
+
+/// Explorer breadcrumb: keep the last two path components, prefix with `…`.
+fn short_path(path: &str) -> String {
+    let mut parts: Vec<&str> = path.trim_end_matches('/').rsplit('/').filter(|p| !p.is_empty()).collect();
+    parts.truncate(2);
+    let tail: Vec<&str> = parts.into_iter().rev().collect();
+    if tail.is_empty() {
+        return "/".to_owned();
+    }
+    if path.starts_with('/') {
+        format!("…/{}", tail.join("/"))
+    } else {
+        tail.join("/")
+    }
 }
 
 /// Read the host clipboard; `selection` = X11 primary. `arboard` adds reads egui lacks.
@@ -680,6 +1094,7 @@ impl TermApp {
         lock: Option<LockState>,
         protocol: String,
         spawn: Option<Spawn>,
+        ssh_spawn: Option<SshSpawn>,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -749,8 +1164,23 @@ impl TermApp {
             find_error: None,
             find_range: None,
             lock,
+            sidebar_open: std::env::var("NEOTERM_SIDEBAR").map(|v| v != "0").unwrap_or(true),
+            sidebar_mode: SidebarMode::Sessions,
+            profile: Profile::open(
+                std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
+            ),
+            sessions: Vec::new(),
+            explorer_path: String::new(),
+            explorer_entries: Vec::new(),
+            explorer_error: None,
+            history: Vec::new(),
+            history_query: String::new(),
+            ssh_spawn,
+            session_form: None,
         };
         app.refresh_status();
+        app.reload_sessions();
+        app.load_history();
         app
     }
 
@@ -864,12 +1294,17 @@ impl eframe::App for TermApp {
         if tab_keys.2 {
             self.cycle_tab(1);
         }
+        // Ctrl+Shift+B: toggle the sidebar (WindTerm-style left panel).
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B)) {
+            self.sidebar_open = !self.sidebar_open;
+        }
         if self.tabs.is_empty() {
             return;
         }
 
         self.menu_bar(ctx);
         self.tab_bar(ctx);
+        self.side_bar(ctx);
 
         let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
         let (mode, title) = {

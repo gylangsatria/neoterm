@@ -83,6 +83,7 @@ Section: x11
 Priority: optional
 Architecture: $DEB_ARCH
 Depends: $(deb_depends)
+Provides: x-terminal-emulator
 Maintainer: gylangsatria <gylangsatria@users.noreply.github.com>
 Installed-Size: $size
 Homepage: https://github.com/gylangsatria/neoterm
@@ -98,6 +99,8 @@ EOF
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+    update-alternatives --install /usr/bin/x-terminal-emulator \
+        x-terminal-emulator /usr/bin/neoterm 50
     command -v update-desktop-database >/dev/null 2>&1 && \
         update-desktop-database -q /usr/share/applications || true
     command -v gtk-update-icon-cache >/dev/null 2>&1 && \
@@ -105,7 +108,20 @@ if [ "$1" = configure ]; then
 fi
 exit 0
 EOF
-    cp "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
+    cat > "$root/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    update-alternatives --remove x-terminal-emulator /usr/bin/neoterm
+fi
+if [ "$1" = purge ] || [ "$1" = remove ]; then
+    command -v update-desktop-database >/dev/null 2>&1 && \
+        update-desktop-database -q /usr/share/applications || true
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && \
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
     chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
     # md5sums so `dpkg -V` is useful.
     (cd "$root" && find usr -type f -exec md5sum {} +) > "$root/DEBIAN/md5sums"

@@ -39,6 +39,7 @@ struct Captured {
     /// OSC 52 write: `(to selection?, text)`; the UI decides whether to store it.
     stores: Vec<(bool, String)>,
     title: String,
+    cwd: String,
     bells: usize,
 }
 
@@ -60,6 +61,10 @@ impl Events {
 
     pub fn title(&self) -> String {
         self.0.lock().unwrap().title.clone()
+    }
+
+    pub fn cwd(&self) -> String {
+        self.0.lock().unwrap().cwd.clone()
     }
 
     pub fn bells(&self) -> usize {
@@ -168,6 +173,9 @@ impl Screen {
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        if let Some(path) = osc7_path(bytes) {
+            self.events.0.lock().unwrap().cwd = path;
+        }
     }
 
     /// Move the viewport into scrollback; positive goes to older lines.
@@ -373,6 +381,38 @@ impl Screen {
     }
 }
 
+/// Current working directory from an OSC 7 escape (`ESC ]7;file://host/path`), if present.
+fn osc7_path(bytes: &[u8]) -> Option<String> {
+    let marker = b"\x1b]7;";
+    let pos = bytes.windows(marker.len()).position(|w| w == marker)?;
+    let rest = &bytes[pos + marker.len()..];
+    let end = rest.iter().position(|&b| b == 0x07 || b == 0x1b)?;
+    let osc = String::from_utf8_lossy(&rest[..end]);
+    let path = &osc[osc.find("://")? + 3..];
+    let path = &path[path.find('/')?..];
+    Some(percent_decode(path))
+}
+
+/// `%XX` -> byte, so `/home/a%20b` reaches the shell unchanged.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +420,16 @@ mod tests {
 
     fn screen() -> Screen {
         Screen::new(10, 5, 100)
+    }
+
+    #[test]
+    fn osc7_tracks_the_working_directory() {
+        let mut s = screen();
+        s.feed(b"\x1b]7;file://host/home/gylang/Projects\x07");
+        assert_eq!(s.events().cwd(), "/home/gylang/Projects");
+        // A later report replaces the previous one; percent escapes are decoded.
+        s.feed(b"\x1b]7;file://host/home/gylang/My%20Book\x1b\\");
+        assert_eq!(s.events().cwd(), "/home/gylang/My Book");
     }
 
     #[test]

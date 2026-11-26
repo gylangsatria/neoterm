@@ -8,5 +8,6 @@ Icon=neoterm
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;ssh;sftp;telnet;pty;
+MimeType=x-scheme-handler/ssh;x-scheme-handler/telnet;x-scheme-handler/terminal;inode/directory;
 StartupNotify=true
 StartupWMClass=neoterm

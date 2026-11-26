@@ -68,7 +68,7 @@ impl LockState {
 }
 
 /// Session factory for new tabs (Ctrl+Shift+T); `Err` means the tab cannot open.
-pub type Spawn = Box<dyn Fn() -> Result<Box<dyn Session>, String>>;
+pub type Spawn = Box<dyn Fn(Option<String>) -> Result<Box<dyn Session>, String>>;
 
 pub fn run(
     session: Box<dyn Session>,
@@ -265,7 +265,9 @@ impl TermApp {
         let Some(spawn) = &self.spawn else {
             return;
         };
-        match spawn() {
+        let cwd = self.screen().events().cwd();
+        let cwd = (!cwd.is_empty()).then_some(cwd);
+        match spawn(cwd) {
             Ok(session) => {
                 self.tabs.push(Tab { screen: session.screen(), session, title: String::new() });
                 self.active = self.tabs.len() - 1;

@@ -146,7 +146,7 @@ fn replay(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = parse(args)?;
     let (program, program_args) = opts.rest.split_first().ok_or("--record butuh command")?;
-    let mut session = pty::LocalSession::spawn(program, program_args, opts.columns, opts.rows)?;
+    let mut session = pty::LocalSession::spawn(program, program_args, opts.columns, opts.rows, None)?;
 
     // ponytail: input is sent after a fixed delay; switch to prompt detection if needed.
     std::thread::sleep(Duration::from_millis(300));
@@ -164,17 +164,27 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn window(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = parse(args)?;
     let mut rest = opts.rest;
+    // A directory argument (file-manager "Open in Terminal", `neoterm /path`) becomes the shell cwd.
+    let start_dir = rest
+        .first()
+        .filter(|arg| std::path::Path::new(arg).is_dir())
+        .cloned();
+    if start_dir.is_some() {
+        rest.remove(0);
+    }
     let program = if rest.is_empty() {
         std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
     } else {
         rest.remove(0)
     };
-    let session = pty::LocalSession::spawn(&program, &rest, opts.columns, opts.rows)?;
-    // Ctrl+Shift+T: a new shell with the same program (no credentials needed).
+    let session =
+        pty::LocalSession::spawn(&program, &rest, opts.columns, opts.rows, start_dir.clone())?;
+    // Ctrl+Shift+T: a new shell with the same program, preferring the active tab's cwd.
     let (spawn_program, spawn_args) = (program.clone(), rest.clone());
     let (columns, rows) = (opts.columns, opts.rows);
-    let spawn: ui::Spawn = Box::new(move || {
-        pty::LocalSession::spawn(&spawn_program, &spawn_args, columns, rows)
+    let fallback = start_dir.clone();
+    let spawn: ui::Spawn = Box::new(move |cwd| {
+        pty::LocalSession::spawn(&spawn_program, &spawn_args, columns, rows, cwd.or(fallback.clone()))
             .map(|session| Box::new(session) as Box<dyn Session>)
             .map_err(|error| error.to_string())
     });

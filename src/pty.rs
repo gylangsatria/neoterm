@@ -23,6 +23,7 @@ impl LocalSession {
         args: &[String],
         columns: u16,
         rows: u16,
+        cwd: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let pty = native_pty_system().openpty(PtySize {
             rows,
@@ -34,6 +35,9 @@ impl LocalSession {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.env("TERM", "xterm-256color");
+        if let Some(path) = cwd {
+            command.cwd(path);
+        }
         let child = pty.slave.spawn_command(command)?;
 
         let writer = Arc::new(Mutex::new(pty.master.take_writer()?));

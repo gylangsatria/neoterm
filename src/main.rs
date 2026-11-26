@@ -461,7 +461,7 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     let mut session = ssh::SshSession::connect(&jumps, &target, opts.columns, opts.rows, &config)?;
 
     if !opts.dump {
-        // No `spawn`: SSH reconnect needs credentials, so the tab bar `+` is disabled.
+        // No `spawn`: Ctrl+Shift+T (new shell tab) is off; the toolbar `+` still opens the dialog.
         ui::run(
             Box::new(session),
             lock_screen(lock),
@@ -481,9 +481,9 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     Ok(ExitCode::SUCCESS)
 }
 
-/// Factory that opens a saved entry as a new tab: local Shell (PTY), SSH (+SFTP) or Telnet.
+/// Factory for a saved entry: local Shell (PTY), SSH (+SFTP) or Telnet.
 fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
-    std::sync::Arc::new(move |stored: &StoredSession| {
+    std::sync::Arc::new(move |stored: &StoredSession, cwd: Option<String>| {
         let host_keys = if accept_any_key {
             ssh::HostKeys::AcceptAny
         } else {
@@ -492,7 +492,7 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
         match stored.protocol.as_str() {
             "shell" => {
                 let program = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned());
-                let session = pty::LocalSession::spawn(&program, &[], 80, 24, None)
+                let session = pty::LocalSession::spawn(&program, &[], 80, 24, cwd)
                     .map_err(|error| error.to_string())?;
                 Ok(ui::Opened { session: Box::new(session), sftp: None })
             }
@@ -638,7 +638,7 @@ fn telnet_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_owned());
     let session = telnet::TelnetSession::connect(&host, port, opts.columns, opts.rows, &term)?;
     if !args.iter().any(|arg| arg == "--dump") {
-        // No `spawn`: telnet needs a host, so the tab bar `+` is disabled.
+        // No `spawn`: Ctrl+Shift+T (new shell tab) is off; the toolbar `+` still opens the dialog.
         ui::run(
             Box::new(session),
             lock_screen(opts.lock),

@@ -77,9 +77,10 @@ pub struct Opened {
     pub sftp: Option<crate::sftp::Sftp>,
 }
 
-/// Opens a saved session as a new tab (sidebar Sessions); `Err` = the connection failed.
-pub type SessionSpawn =
-    std::sync::Arc<dyn Fn(&crate::session::store::StoredSession) -> Result<Opened, String>>;
+/// Opens a saved entry as a new tab; `cwd` = the active tab's directory, Shell only.
+pub type SessionSpawn = std::sync::Arc<
+    dyn Fn(&crate::session::store::StoredSession, Option<String>) -> Result<Opened, String>,
+>;
 
 pub fn run(
     session: Box<dyn Session>,
@@ -150,7 +151,8 @@ impl Default for Palette {
 
 /// Menu commands mapped to the UI; the rest run as script actions.
 enum MenuCommand {
-    NewTab,
+    /// Opens the New Session dialog — the same one as the sidebar's `+ New`.
+    NewSession,
     CloseTab,
     Copy,
     Paste,
@@ -434,14 +436,18 @@ impl TermApp {
         self.status_at = Instant::now();
     }
 
-    /// New tab from `spawn`; on failure it logs to stderr and opens nothing.
+    /// Active tab's working directory from OSC 7; `None` until the shell reports one.
+    fn active_cwd(&self) -> Option<String> {
+        let cwd = self.screen().events().cwd();
+        (!cwd.is_empty()).then_some(cwd)
+    }
+
+    /// New local shell tab from `spawn` (Ctrl+Shift+T); on failure it logs and opens nothing.
     fn new_tab(&mut self, ctx: &egui::Context) {
         let Some(spawn) = &self.spawn else {
             return;
         };
-        let cwd = self.screen().events().cwd();
-        let cwd = (!cwd.is_empty()).then_some(cwd);
-        match spawn(cwd) {
+        match spawn(self.active_cwd()) {
             Ok(session) => {
                 self.tabs.push(Tab::new(session, None, String::new()));
                 self.active = self.tabs.len() - 1;
@@ -542,7 +548,7 @@ impl TermApp {
     /// A local command when the id is known; otherwise run its dossier script.
     fn pick_command(&self, id: &str) -> MenuCommand {
         let local = match id {
-            "Terminal.NewSession" => Some(MenuCommand::NewTab),
+            "Terminal.NewSession" => Some(MenuCommand::NewSession),
             "Window.Close" => Some(MenuCommand::CloseTab),
             "Editor.Copy" => Some(MenuCommand::Copy),
             "Editor.Paste" => Some(MenuCommand::Paste),
@@ -563,7 +569,8 @@ impl TermApp {
     /// Run a menu command; `&mut self` is only usable after the panel closes.
     fn apply_command(&mut self, command: MenuCommand, ctx: &egui::Context) {
         match command {
-            MenuCommand::NewTab => self.new_tab(ctx),
+            // Same dialog as the sidebar's `+ New`, so both entries match.
+            MenuCommand::NewSession => self.open_new_session_form(),
             MenuCommand::CloseTab => self.close_tab(self.active, ctx),
             MenuCommand::Copy => {
                 if let Some(text) = self.screen().selection_text() {
@@ -738,8 +745,14 @@ impl TermApp {
                             close = Some(index);
                         }
                     }
-                    if self.spawn.is_some() && ui.button("+").clicked() {
-                        self.new_tab(ctx);
+                    if self.session_spawn.is_some()
+                        && ui
+                            .button("+")
+                            .on_hover_text("New session (sama seperti + New di sidebar)")
+                            .clicked()
+                    {
+                        // Identical to the sidebar `+ New`: the same New Session dialog.
+                        self.open_new_session_form();
                     }
                     if let Some(index) = select {
                         self.active = index;
@@ -796,7 +809,6 @@ impl TermApp {
                     });
                 });
             });
-        self.session_editor(ctx);
     }
 
     /// One rail icon; the active pane is highlighted.
@@ -815,7 +827,7 @@ impl TermApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Sessions").strong());
             if ui.small_button("＋ New").clicked() {
-                self.session_form = Some(SessionForm::new_ssh());
+                self.open_new_session_form();
             }
         });
         if self.session_spawn.is_none() {
@@ -938,13 +950,21 @@ impl TermApp {
         self.tabs.get(self.active).is_some_and(|tab| tab.remote.is_some())
     }
 
+    /// Opens the New Session dialog; shared by the sidebar, the toolbar and the menu.
+    fn open_new_session_form(&mut self) {
+        self.session_form = Some(SessionForm::new_ssh());
+    }
+
     /// Open a saved session as a new tab through the protocol factory.
     fn open_session(&mut self, session: &crate::session::store::StoredSession) {
         let Some(session_spawn) = self.session_spawn.clone() else {
             self.show_status("tidak bisa membuka sesi baru pada jendela ini");
             return;
         };
-        match session_spawn(session) {
+        // A local Shell starts in the active tab's directory, same as Ctrl+Shift+T.
+        let cwd =
+            if session.protocol == SessionKind::Shell.id() { self.active_cwd() } else { None };
+        match session_spawn(session, cwd) {
             Ok(opened) => {
                 let title = session.label.clone();
                 self.tabs.push(Tab::new(opened.session, opened.sftp, title));
@@ -1531,7 +1551,7 @@ impl TermApp {
         app.load_history();
         // `NEOTERM_SESSION_FORM=1`: open the New Session dialog at startup (used for snapshots).
         if std::env::var("NEOTERM_SESSION_FORM").is_ok() {
-            app.session_form = Some(SessionForm::new_ssh());
+            app.open_new_session_form();
         }
         app
     }
@@ -1657,6 +1677,8 @@ impl eframe::App for TermApp {
         self.menu_bar(ctx);
         self.tab_bar(ctx);
         self.side_bar(ctx);
+        // The dialog is drawn here, not inside `side_bar`: the toolbar `+` must work with the sidebar hidden.
+        self.session_editor(ctx);
 
         let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
         let (mode, title) = {
@@ -2346,6 +2368,17 @@ mod tests {
         assert_eq!(wrap_tab(2, 1, 3), 0);
         assert_eq!(wrap_tab(0, -1, 3), 2);
         assert_eq!(wrap_tab(0, 1, 1), 0);
+    }
+
+    /// The toolbar `+`, the sidebar `+ New` and the menu all start from this same form.
+    #[test]
+    fn new_session_form_starts_on_ssh_with_port_22() {
+        let form = SessionForm::new_ssh();
+        assert_eq!(form.kind(), SessionKind::Ssh);
+        assert_eq!(form.port, "22");
+        assert!(form.uuid.is_empty(), "uuid kosong = entri baru");
+        assert!(!form.sftp);
+        assert!(form.error.is_none());
     }
 
     #[test]

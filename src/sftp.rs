@@ -108,6 +108,44 @@ impl Sftp {
     }
 }
 
+/// Join a POSIX remote path with a child name (`/` + `etc` -> `/etc`).
+pub fn join(parent: &str, name: &str) -> String {
+    if parent.is_empty() || parent == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{}", parent.trim_end_matches('/'), name)
+    }
+}
+
+/// Parent of a remote POSIX path; `None` at the root, so the UI can stop there.
+pub fn parent_of(path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    if path.is_empty() || path == "/" {
+        return None;
+    }
+    match path.rsplit_once('/') {
+        Some(("", _)) => Some("/".to_owned()),
+        Some((parent, _)) => Some(parent.to_owned()),
+        None => Some(".".to_owned()),
+    }
+}
+
+/// Human-readable byte count for the remote pane (`1536` -> `1.5 KiB`).
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 /// Transfer direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -139,4 +177,32 @@ pub fn run_queue(client: &Sftp, queue: &[Xfer]) -> Vec<XferResult> {
             .map_err(|error| error.to_string())
         })
         .collect()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_paths_join_and_walk_back_to_root() {
+        assert_eq!(join("/", "etc"), "/etc");
+        assert_eq!(join("", "etc"), "/etc");
+        assert_eq!(join("/etc/", "hosts"), "/etc/hosts");
+        assert_eq!(parent_of("/etc/hosts").as_deref(), Some("/etc"));
+        assert_eq!(parent_of("/etc").as_deref(), Some("/"));
+        // The root has no parent, so the UI stops there instead of climbing forever.
+        assert_eq!(parent_of("/"), None);
+        assert_eq!(parent_of(""), None);
+        // A bare relative name has no slash, so its parent is the current directory.
+        assert_eq!(parent_of("foo").as_deref(), Some("."));
+    }
+
+    #[test]
+    fn sizes_are_human_readable() {
+        assert_eq!(human_size(0), "0 B");
+        assert_eq!(human_size(1023), "1023 B");
+        assert_eq!(human_size(1536), "1.5 KiB");
+        assert_eq!(human_size(5 * 1024 * 1024), "5.0 MiB");
+    }
 }

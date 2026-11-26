@@ -188,7 +188,7 @@ fn window(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::E
             .map(|session| Box::new(session) as Box<dyn Session>)
             .map_err(|error| error.to_string())
     });
-    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn), Some(ssh_spawn(false)))?;
+    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn), Some(session_spawn(false)))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -467,7 +467,7 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
             lock_screen(lock),
             "SSH",
             None,
-            Some(ssh_spawn(opts.accept_any_key)),
+            Some(session_spawn(opts.accept_any_key)),
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -481,35 +481,63 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     Ok(ExitCode::SUCCESS)
 }
 
-/// Factory that opens a saved session as a new SSH tab (sidebar Sessions); `AcceptAny` skips host-key checks.
-fn ssh_spawn(accept_any_key: bool) -> ui::SshSpawn {
+/// Factory that opens a saved entry as a new tab: local Shell (PTY), SSH (+SFTP) or Telnet.
+fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
     std::sync::Arc::new(move |stored: &StoredSession| {
-        let auth = if !stored.password.is_empty() {
-            ssh::Auth::Password(stored.password.clone())
-        } else if !stored.key.is_empty() {
-            ssh::Auth::KeyFile(stored.key.clone())
+        let host_keys = if accept_any_key {
+            ssh::HostKeys::AcceptAny
         } else {
-            ssh::Auth::Agent
+            ssh::HostKeys::default()
         };
-        let endpoint = ssh::Endpoint {
-            host: stored.target.clone(),
-            port: stored.port,
-            user: stored.user.clone(),
-            auth,
-        };
-        let config = ssh::SshConfig {
-            term: stored.term.clone(),
-            keepalive: std::time::Duration::from_secs(30),
-            command: None,
-            host_keys: if accept_any_key {
-                ssh::HostKeys::AcceptAny
-            } else {
-                ssh::HostKeys::default()
-            },
-        };
-        let session = ssh::SshSession::connect(&[], &endpoint, 80, 24, &config)
-            .map_err(|error| error.to_string())?;
-        Ok(Box::new(session) as Box<dyn Session>)
+        match stored.protocol.as_str() {
+            "shell" => {
+                let program = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned());
+                let session = pty::LocalSession::spawn(&program, &[], 80, 24, None)
+                    .map_err(|error| error.to_string())?;
+                Ok(ui::Opened { session: Box::new(session), sftp: None })
+            }
+            "telnet" => {
+                let session = telnet::TelnetSession::connect(
+                    &stored.target,
+                    stored.port,
+                    80,
+                    24,
+                    &stored.term,
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(ui::Opened { session: Box::new(session), sftp: None })
+            }
+            _ => {
+                let auth = if !stored.password.is_empty() {
+                    ssh::Auth::Password(stored.password.clone())
+                } else if !stored.key.is_empty() {
+                    ssh::Auth::KeyFile(stored.key.clone())
+                } else {
+                    ssh::Auth::Agent
+                };
+                let endpoint = ssh::Endpoint {
+                    host: stored.target.clone(),
+                    port: stored.port,
+                    user: stored.user.clone(),
+                    auth,
+                };
+                let config = ssh::SshConfig {
+                    term: stored.term.clone(),
+                    keepalive: std::time::Duration::from_secs(30),
+                    command: None,
+                    host_keys,
+                };
+                let session = ssh::SshSession::connect(&[], &endpoint, 80, 24, &config)
+                    .map_err(|error| error.to_string())?;
+                // The SFTP pane reuses the same auth + host-key policy on its own connection.
+                let sftp = if stored.sftp {
+                    sftp::Sftp::connect(&endpoint, &config).ok()
+                } else {
+                    None
+                };
+                Ok(ui::Opened { session: Box::new(session), sftp })
+            }
+        }
     })
 }
 
@@ -616,7 +644,7 @@ fn telnet_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
             lock_screen(opts.lock),
             "Telnet",
             None,
-            Some(ssh_spawn(false)),
+            Some(session_spawn(false)),
         )?;
         return Ok(ExitCode::SUCCESS);
     }

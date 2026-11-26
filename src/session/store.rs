@@ -36,6 +36,8 @@ pub struct StoredSession {
     pub user: String,
     pub term: String,
     pub key: String,
+    /// SSH only: open an SFTP pane (remote file browser) next to the shell.
+    pub sftp: bool,
     /// Plaintext password is a legacy fallback; new sessions seal a blob (see `seal_secrets`).
     pub password: String,
 }

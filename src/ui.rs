@@ -16,6 +16,7 @@ use crate::menu::{Item, Menubar};
 use crate::script::Engine;
 use crate::session::Session;
 use crate::session::store::Profile;
+use crate::sftp::human_size;
 use crate::statusbar::Statusbar;
 use crate::term::{Request, Screen};
 use crate::theme::Theme;
@@ -70,16 +71,22 @@ impl LockState {
 /// Session factory for new tabs (Ctrl+Shift+T); `Err` means the tab cannot open.
 pub type Spawn = Box<dyn Fn(Option<String>) -> Result<Box<dyn Session>, String>>;
 
+/// A session opened from a saved entry: the terminal plus an optional SFTP pane.
+pub struct Opened {
+    pub session: Box<dyn Session>,
+    pub sftp: Option<crate::sftp::Sftp>,
+}
+
 /// Opens a saved session as a new tab (sidebar Sessions); `Err` = the connection failed.
-pub type SshSpawn =
-    std::sync::Arc<dyn Fn(&crate::session::store::StoredSession) -> Result<Box<dyn Session>, String>>;
+pub type SessionSpawn =
+    std::sync::Arc<dyn Fn(&crate::session::store::StoredSession) -> Result<Opened, String>>;
 
 pub fn run(
     session: Box<dyn Session>,
     lock: Option<(Profile, String)>,
     protocol: &str,
     spawn: Option<Spawn>,
-    ssh_spawn: Option<SshSpawn>,
+    session_spawn: Option<SessionSpawn>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let lock = lock.map(|(profile, password)| LockState::new(profile, &password));
     let protocol = protocol.to_owned();
@@ -94,7 +101,10 @@ pub fn run(
     eframe::run_native(
         "neoterm",
         options,
-        Box::new(move |cc| Ok(Box::new(TermApp::new(session, lock, protocol, spawn, ssh_spawn, cc)))),
+        Box::new(move |cc| {
+            Ok(Box::new(TermApp::new(session, lock, protocol, spawn, session_spawn, cc)))
+        }),
+
     )?;
     Ok(())
 }
@@ -188,15 +198,87 @@ fn find_color() -> Color32 {
 enum SidebarMode {
     Sessions,
     Explorer,
+    Remote,
     History,
 }
 
+/// Which kind of session a saved entry starts (WindTerm-style protocol tabs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SessionKind {
+    Shell,
+    Ssh,
+    Telnet,
+}
 
-/// One tab: a session + its own grid (M6 tabs).
+impl SessionKind {
+    fn name(self) -> &'static str {
+        match self {
+            SessionKind::Shell => "Shell",
+            SessionKind::Ssh => "SSH",
+            SessionKind::Telnet => "Telnet",
+        }
+    }
+
+    fn all() -> [SessionKind; 3] {
+        [SessionKind::Shell, SessionKind::Ssh, SessionKind::Telnet]
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            SessionKind::Shell => "shell",
+            SessionKind::Ssh => "ssh",
+            SessionKind::Telnet => "telnet",
+        }
+    }
+
+    /// Unknown ids fall back to SSH, the common case for stored entries.
+    fn from_id(id: &str) -> Self {
+        match id {
+            "shell" => SessionKind::Shell,
+            "telnet" => SessionKind::Telnet,
+            _ => SessionKind::Ssh,
+        }
+    }
+
+    fn default_port(self) -> u16 {
+        match self {
+            SessionKind::Shell => 0,
+            SessionKind::Ssh => 22,
+            SessionKind::Telnet => 23,
+        }
+    }
+}
+
+
+/// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
 struct Tab {
     session: Box<dyn Session>,
     screen: Arc<Mutex<Screen>>,
     title: String,
+    /// SFTP client for the remote Explorer pane (`None` until opened / for Shell tabs).
+    remote: Option<crate::sftp::Sftp>,
+    /// Remote pane state: path, `(name, is_dir, size)` entries, error, loaded flag.
+    remote_path: String,
+    remote_entries: Vec<(String, bool, u64)>,
+    remote_error: Option<String>,
+    remote_loaded: bool,
+}
+
+impl Tab {
+    /// Wrap a session; `sftp` is `Some` for SSH entries that asked for a remote pane.
+    fn new(session: Box<dyn Session>, sftp: Option<crate::sftp::Sftp>, title: String) -> Self {
+        let screen = session.screen();
+        Self {
+            session,
+            screen,
+            title,
+            remote: sftp,
+            remote_path: ".".to_owned(),
+            remote_entries: Vec::new(),
+            remote_error: None,
+            remote_loaded: false,
+        }
+    }
 }
 
 struct TermApp {
@@ -244,11 +326,13 @@ struct TermApp {
     explorer_path: String,
     explorer_entries: Vec<(String, bool)>,
     explorer_error: Option<String>,
+    /// False until the first `refresh_explorer`, so the pane fills on open.
+    explorer_loaded: bool,
     /// Command history (from the shell history file) + filter query.
     history: Vec<String>,
     history_query: String,
-    /// Opens a saved session as a new tab; `None` when the app cannot SSH.
-    ssh_spawn: Option<SshSpawn>,
+    /// Opens a saved session as a new tab; `None` when the app cannot connect out.
+    session_spawn: Option<SessionSpawn>,
     /// Add/edit form for a saved session; `None` = the form is closed.
     session_form: Option<SessionForm>,
 }
@@ -257,12 +341,60 @@ struct TermApp {
 #[derive(Default, Clone)]
 struct SessionForm {
     uuid: String,
+    kind: String,
     label: String,
     host: String,
     user: String,
     port: String,
     password: String,
+    /// SSH only: identity file, used when no password is stored.
+    key: String,
+    /// SSH only: also list the remote tree through SFTP (WindTerm-style).
+    sftp: bool,
     error: Option<String>,
+}
+
+impl SessionForm {
+    /// A new entry, defaulting to SSH (the common case), port 22 prefilled.
+    fn new_ssh() -> Self {
+        Self { kind: "ssh".to_owned(), port: "22".to_owned(), ..Self::default() }
+    }
+
+    /// Edit an existing entry; the password stays in the profile (never shown back).
+    fn from_stored(session: &crate::session::store::StoredSession) -> Self {
+        Self {
+            uuid: session.uuid.clone(),
+            kind: SessionKind::from_id(&session.protocol).id().to_owned(),
+            label: session.label.clone(),
+            host: session.target.clone(),
+            user: session.user.clone(),
+            port: if session.port == 0 { String::new() } else { session.port.to_string() },
+            password: String::new(),
+            key: session.key.clone(),
+            sftp: session.sftp,
+            error: None,
+        }
+    }
+
+    fn kind(&self) -> SessionKind {
+        SessionKind::from_id(&self.kind)
+    }
+
+    /// Switch protocol tab; the port follows the new default unless the user set one.
+    fn set_kind(&mut self, kind: SessionKind) {
+        let current: u16 = self.port.trim().parse().unwrap_or(0);
+        if current == 0 || current == self.kind().default_port() {
+            self.port = match kind {
+                SessionKind::Shell => String::new(),
+                other => other.default_port().to_string(),
+            };
+        }
+        if kind != SessionKind::Ssh {
+            self.sftp = false;
+        }
+        self.kind = kind.id().to_owned();
+        self.error = None;
+    }
 }
 
 impl TermApp {
@@ -311,7 +443,7 @@ impl TermApp {
         let cwd = (!cwd.is_empty()).then_some(cwd);
         match spawn(cwd) {
             Ok(session) => {
-                self.tabs.push(Tab { screen: session.screen(), session, title: String::new() });
+                self.tabs.push(Tab::new(session, None, String::new()));
                 self.active = self.tabs.len() - 1;
             }
             Err(error) => eprintln!("neoterm: tab baru gagal: {error}"),
@@ -644,6 +776,12 @@ impl TermApp {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         self.rail_button(ui, SidebarMode::Sessions, "🗂", "Sessions");
                         self.rail_button(ui, SidebarMode::Explorer, "📁", "Explorer");
+                        let remote_tip = if self.has_remote() {
+                            "Remote files (SFTP)"
+                        } else {
+                            "Remote files (SFTP) — buka sesi SSH dengan SFTP dulu"
+                        };
+                        self.rail_button(ui, SidebarMode::Remote, "🛰", remote_tip);
                         self.rail_button(ui, SidebarMode::History, "🕘", "History");
                     });
                     ui.separator();
@@ -652,6 +790,7 @@ impl TermApp {
                         match self.sidebar_mode {
                             SidebarMode::Sessions => self.ui_sessions(ui),
                             SidebarMode::Explorer => self.ui_explorer(ui),
+                            SidebarMode::Remote => self.ui_remote(ui),
                             SidebarMode::History => self.ui_history(ui),
                         }
                     });
@@ -676,18 +815,37 @@ impl TermApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Sessions").strong());
             if ui.small_button("＋ New").clicked() {
-                self.session_form = Some(SessionForm::default());
+                self.session_form = Some(SessionForm::new_ssh());
             }
         });
-        if self.ssh_spawn.is_none() {
-            ui.weak("SSH tidak tersedia untuk sesi ini.");
+        if self.session_spawn.is_none() {
+            ui.weak("Membuka sesi baru tidak tersedia di jendela ini.");
         }
         ui.separator();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             for session in &self.sessions {
+                let kind = SessionKind::from_id(&session.protocol);
+                let icon = match kind {
+                    SessionKind::Shell => ">_",
+                    SessionKind::Ssh => "🔒",
+                    SessionKind::Telnet => "📡",
+                };
+                let tip = if session.target.is_empty() {
+                    format!("{} (shell lokal)", session.label)
+                } else {
+                    format!(
+                        "{} — {}:{} [{}]",
+                        session.label,
+                        session.target,
+                        session.port,
+                        session.protocol
+                    )
+                };
                 ui.horizontal(|ui| {
-                    if ui.button(&session.label).on_hover_text(&session.target).clicked() {
+                    let badge = if session.sftp { " +SFTP" } else { "" };
+                    let label = format!("{icon} {}{badge}", session.label);
+                    if ui.button(label).on_hover_text(tip).clicked() {
                         connect = Some(session.clone());
                     }
                     if ui.small_button("✎").on_hover_text("edit").clicked() {
@@ -707,15 +865,7 @@ impl TermApp {
             self.open_session(&session);
         }
         if let Some(session) = edit {
-            self.session_form = Some(SessionForm {
-                uuid: session.uuid.clone(),
-                label: session.label.clone(),
-                host: session.target.clone(),
-                user: session.user.clone(),
-                port: session.port.to_string(),
-                password: String::new(),
-                error: None,
-            });
+            self.session_form = Some(SessionForm::from_stored(&session));
         }
         if let Some(uuid) = remove {
             self.sessions.retain(|s| s.uuid != uuid);
@@ -727,6 +877,9 @@ impl TermApp {
         let cwd = self.screen().events().cwd();
         if !cwd.is_empty() && cwd != self.explorer_path {
             self.explorer_path = cwd;
+            self.refresh_explorer();
+        } else if !self.explorer_loaded {
+            // First draw: list the starting directory (HOME or the tab's cwd).
             self.refresh_explorer();
         }
 
@@ -780,25 +933,34 @@ impl TermApp {
         }
     }
 
-    /// Open a saved session as a new tab through the SSH factory.
+    /// Whether the active tab carries an SFTP pane (drives the sidebar `Remote` icon).
+    fn has_remote(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| tab.remote.is_some())
+    }
+
+    /// Open a saved session as a new tab through the protocol factory.
     fn open_session(&mut self, session: &crate::session::store::StoredSession) {
-        let Some(ssh_spawn) = self.ssh_spawn.clone() else {
+        let Some(session_spawn) = self.session_spawn.clone() else {
+            self.show_status("tidak bisa membuka sesi baru pada jendela ini");
             return;
         };
-        match ssh_spawn(session) {
+        match session_spawn(session) {
             Ok(opened) => {
                 let title = session.label.clone();
-                self.tabs.push(Tab { screen: opened.screen(), session: opened, title });
+                self.tabs.push(Tab::new(opened.session, opened.sftp, title));
                 self.active = self.tabs.len() - 1;
             }
-            Err(error) => {
-                self.status_line = format!("{}: {error}", session.label);
-                self.status_at = Instant::now();
-            }
+            Err(error) => self.show_status(&format!("{}: {error}", session.label)),
         }
     }
 
-    /// Add/edit dialog; writes the session into the profile and refreshes the list.
+    /// Put a message on the status line for a few seconds.
+    fn show_status(&mut self, message: &str) {
+        self.status_line = message.to_owned();
+        self.status_at = Instant::now();
+    }
+
+    /// Add/edit dialog: protocol tabs + a bordered form, WindTerm-style.
     fn session_editor(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.session_form.take() else {
             return;
@@ -806,40 +968,94 @@ impl TermApp {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        egui::Window::new(if form.uuid.is_empty() { "New session" } else { "Edit session" })
+        egui::Window::new(if form.uuid.is_empty() { "New Session" } else { "Edit Session" })
             .collapsible(false)
             .resizable(false)
+            .default_width(440.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Label");
-                    ui.text_edit_singleline(&mut form.label);
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for kind in SessionKind::all() {
+                        if ui.selectable_label(form.kind() == kind, kind.name()).clicked() {
+                            form.set_kind(kind);
+                        }
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Host");
-                    ui.text_edit_singleline(&mut form.host);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("User");
-                    ui.text_edit_singleline(&mut form.user);
-                    ui.label("Port");
-                    ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(52.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Password");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut form.password)
-                            .password(true)
-                            .desired_width(150.0),
-                    );
+                ui.separator();
+                egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_min_width(400.0);
+                    let kind = form.kind();
+                    if kind == SessionKind::Shell {
+                        ui.label("Sesi shell lokal memakai `$SHELL`.");
+                        ui.weak("Direktori awal mengikuti tab yang sedang aktif.");
+                    }
+                    if kind != SessionKind::Shell {
+                        form_row(ui, "Host", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.host)
+                                    .hint_text("hostname atau IP")
+                                    .desired_width(240.0),
+                            );
+                        });
+                        form_row(ui, "Port", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.port).desired_width(80.0),
+                            );
+                        });
+                    }
+                    if kind == SessionKind::Ssh {
+                        form_row(ui, "User", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.user)
+                                    .hint_text("user")
+                                    .desired_width(240.0),
+                            );
+                        });
+                        form_row(ui, "Password", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.password)
+                                    .password(true)
+                                    .hint_text("butuh master password untuk disimpan")
+                                    .desired_width(240.0),
+                            );
+                        });
+                        form_row(ui, "Key file", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.key)
+                                    .hint_text("~/.ssh/id_ed25519 (opsional)")
+                                    .desired_width(240.0),
+                            );
+                        });
+                    }
+                    form_row(ui, "Label", |ui| {
+                        let hint = if form.host.trim().is_empty() {
+                            "nama sesi".to_owned()
+                        } else {
+                            form.host.clone()
+                        };
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.label)
+                                .hint_text(hint)
+                                .desired_width(240.0),
+                        );
+                    });
+                    if kind == SessionKind::Ssh {
+                        ui.separator();
+                        ui.checkbox(&mut form.sftp, "Jelajah file remote lewat SFTP");
+                        ui.weak("Membuka pane Remote di sidebar setelah sesi terhubung.");
+                    }
                 });
                 if let Some(error) = &form.error {
                     ui.colored_label(Color32::LIGHT_RED, error);
                 }
+                ui.separator();
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        save = ui.button("Save").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
                 cancel |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             });
@@ -861,25 +1077,37 @@ impl TermApp {
 
     /// Validate + persist one form (`Ok` even when the password is not sealed).
     fn store_session(&mut self, form: &mut SessionForm) -> Result<(), String> {
-        if form.host.trim().is_empty() {
+        let kind = form.kind();
+        if kind != SessionKind::Shell && form.host.trim().is_empty() {
             return Err("host wajib diisi".to_owned());
         }
         if form.uuid.is_empty() {
             form.uuid = crate::session::store::uuid();
         }
+        let label = if form.label.trim().is_empty() {
+            if form.host.trim().is_empty() {
+                kind.name().to_owned()
+            } else {
+                form.host.trim().to_owned()
+            }
+        } else {
+            form.label.trim().to_owned()
+        };
         let mut session = crate::session::store::StoredSession {
             uuid: form.uuid.clone(),
-            label: if form.label.trim().is_empty() {
-                form.host.trim().to_owned()
-            } else {
-                form.label.trim().to_owned()
-            },
-            protocol: "ssh".to_owned(),
+            label,
+            protocol: kind.id().to_owned(),
             system: "linux".to_owned(),
             target: form.host.trim().to_owned(),
-            port: form.port.trim().parse().unwrap_or(22),
+            port: if kind == SessionKind::Shell {
+                0
+            } else {
+                form.port.trim().parse().unwrap_or_else(|_| kind.default_port())
+            },
             user: form.user.trim().to_owned(),
             term: "xterm-256color".to_owned(),
+            key: form.key.trim().to_owned(),
+            sftp: form.sftp && kind == SessionKind::Ssh,
             password: form.password.clone(),
             ..Default::default()
         };
@@ -899,6 +1127,111 @@ impl TermApp {
             None => self.sessions.push(session),
         }
         self.profile.save_sessions(&self.sessions).map_err(|error| error.to_string())
+    }
+
+    /// Remote pane: list `path` over SFTP for the active tab (no-op for local tabs).
+    fn refresh_remote(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.remote_loaded = true;
+        let Some(client) = tab.remote.as_ref() else {
+            return;
+        };
+        match client.list(&tab.remote_path) {
+            Ok(entries) => {
+                tab.remote_entries =
+                    entries.into_iter().map(|entry| (entry.name, entry.dir, entry.size)).collect();
+                tab.remote_error = None;
+            }
+            Err(error) => tab.remote_error = Some(error.to_string()),
+        }
+    }
+
+    /// Remote pane: parent button, listing, and download on click.
+    fn ui_remote(&mut self, ui: &mut egui::Ui) {
+        if !self.has_remote() {
+            ui.weak("Tab ini tidak punya pane SFTP.");
+            ui.weak("Buat sesi SSH lalu centang \"Jelajah file remote lewat SFTP\".");
+            return;
+        }
+        if !self.tabs[self.active].remote_loaded {
+            self.refresh_remote();
+        }
+
+        let mut navigate: Option<String> = None;
+        ui.horizontal(|ui| {
+            if ui.small_button("⬆").on_hover_text("folder induk").clicked() {
+                let path = self.tabs[self.active].remote_path.clone();
+                navigate = crate::sftp::parent_of(&path);
+            }
+            let path = self.tabs[self.active].remote_path.clone();
+            ui.label(egui::RichText::new(short_path(&path)).strong()).on_hover_text(&path);
+            if ui.small_button("⟳").on_hover_text("refresh").clicked() {
+                self.refresh_remote();
+            }
+        });
+        if let Some(error) = &self.tabs[self.active].remote_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+
+        let mut action = None;
+        let entries = self.tabs[self.active].remote_entries.clone();
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            for (name, is_dir, size) in &entries {
+                let text = if *is_dir {
+                    format!("📁 {name}")
+                } else {
+                    format!("📄 {name}  {}", human_size(*size))
+                };
+                if ui.selectable_label(false, text).on_hover_text(name).clicked() {
+                    action = Some((name.clone(), *is_dir));
+                }
+            }
+            if entries.is_empty() {
+                ui.weak("(kosong)");
+            }
+        });
+
+        let root = self.tabs[self.active].remote_path.clone();
+        if let Some((name, is_dir)) = action {
+            let path = crate::sftp::join(&root, &name);
+            if is_dir {
+                navigate = Some(path);
+            } else {
+                self.download_remote(&path);
+            }
+        }
+        if let Some(target) = navigate {
+            self.tabs[self.active].remote_path = target;
+            self.refresh_remote();
+        }
+    }
+
+    /// Download one remote file into `~/Downloads/neoterm` (SFTP `get`).
+    fn download_remote(&mut self, remote: &str) {
+        let name = remote.rsplit('/').next().unwrap_or("download").to_owned();
+        let dir = std::env::var("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"));
+        let Ok(dir) = dir else {
+            self.show_status("$HOME tidak diketahui, unduhan dibatalkan");
+            return;
+        };
+        let result = match self.tabs[self.active].remote.as_ref() {
+            Some(client) => client.download(remote, &dir.join(&name)),
+            None => return,
+        };
+        match result {
+            Ok(report) => {
+                let message =
+                    format!("{name}: {} diunduh ke {}", human_size(report.bytes), dir.display());
+                self.show_status(message.as_str());
+            }
+            Err(error) => {
+                let message = format!("{name}: {error}");
+                self.show_status(message.as_str());
+            }
+        }
     }
 
 
@@ -955,6 +1288,7 @@ impl TermApp {
     }
 
     fn refresh_explorer(&mut self) {
+        self.explorer_loaded = true;
         let path = std::path::Path::new(&self.explorer_path);
         match std::fs::read_dir(path) {
             Ok(entries) => {
@@ -981,6 +1315,14 @@ impl TermApp {
 /// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Shift+Tab).
 fn wrap_tab(active: usize, step: isize, count: usize) -> usize {
     (active as isize + step).rem_euclid(count as isize) as usize
+}
+
+/// One labelled row in the session dialog: the label column stays aligned.
+fn form_row(ui: &mut egui::Ui, label: &str, field: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_sized([70.0, 20.0], egui::Label::new(label));
+        field(ui);
+    });
 }
 
 /// Explorer breadcrumb: keep the last two path components, prefix with `…`.
@@ -1094,7 +1436,7 @@ impl TermApp {
         lock: Option<LockState>,
         protocol: String,
         spawn: Option<Spawn>,
-        ssh_spawn: Option<SshSpawn>,
+        session_spawn: Option<SessionSpawn>,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -1107,7 +1449,7 @@ impl TermApp {
             }),
             Err(_) => Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}")),
         };
-        let tabs = vec![Tab { screen: session.screen(), session, title: String::new() }];
+        let tabs = vec![Tab::new(session, None, String::new())];
         // Engine + menubar are built once; a broken config is skipped, the GUI keeps running.
         let (statusbar, menubar) = match Registry::bundled() {
             Ok(registry) => {
@@ -1165,22 +1507,32 @@ impl TermApp {
             find_range: None,
             lock,
             sidebar_open: std::env::var("NEOTERM_SIDEBAR").map(|v| v != "0").unwrap_or(true),
-            sidebar_mode: SidebarMode::Sessions,
+            sidebar_mode: match std::env::var("NEOTERM_SIDEBAR_MODE").unwrap_or_default().as_str() {
+                "explorer" => SidebarMode::Explorer,
+                "remote" => SidebarMode::Remote,
+                "history" => SidebarMode::History,
+                _ => SidebarMode::Sessions,
+            },
             profile: Profile::open(
                 std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
             ),
             sessions: Vec::new(),
-            explorer_path: String::new(),
+            explorer_path: std::env::var("HOME").unwrap_or_else(|_| "/".to_owned()),
             explorer_entries: Vec::new(),
             explorer_error: None,
+            explorer_loaded: false,
             history: Vec::new(),
             history_query: String::new(),
-            ssh_spawn,
+            session_spawn,
             session_form: None,
         };
         app.refresh_status();
         app.reload_sessions();
         app.load_history();
+        // `NEOTERM_SESSION_FORM=1`: open the New Session dialog at startup (used for snapshots).
+        if std::env::var("NEOTERM_SESSION_FORM").is_ok() {
+            app.session_form = Some(SessionForm::new_ssh());
+        }
         app
     }
 
@@ -1994,6 +2346,31 @@ mod tests {
         assert_eq!(wrap_tab(2, 1, 3), 0);
         assert_eq!(wrap_tab(0, -1, 3), 2);
         assert_eq!(wrap_tab(0, 1, 1), 0);
+    }
+
+    #[test]
+    fn protocol_tabs_switch_the_default_port() {
+        let mut form = SessionForm::new_ssh();
+        assert_eq!(form.kind(), SessionKind::Ssh);
+        assert_eq!(form.port, "22");
+        form.set_kind(SessionKind::Telnet);
+        assert_eq!(form.port, "23");
+        form.set_kind(SessionKind::Shell);
+        assert_eq!(form.port, "");
+        // A port the user typed survives a protocol switch.
+        form.kind = "ssh".to_owned();
+        form.port = "2222".to_owned();
+        form.set_kind(SessionKind::Telnet);
+        assert_eq!(form.port, "2222");
+        // Telnet has no SFTP pane, so the flag is dropped.
+        form.sftp = true;
+        form.set_kind(SessionKind::Telnet);
+        assert!(!form.sftp);
+        assert_eq!(SessionKind::from_id("shell"), SessionKind::Shell);
+        assert_eq!(SessionKind::from_id("telnet"), SessionKind::Telnet);
+        assert_eq!(SessionKind::from_id("ssh"), SessionKind::Ssh);
+        // Unknown protocols (older files) fall back to SSH.
+        assert_eq!(SessionKind::from_id(""), SessionKind::Ssh);
     }
 
     /// `self.screen()` is one `MutexGuard`; two calls in one statement self-deadlock, so the window freezes.

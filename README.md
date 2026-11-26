@@ -22,7 +22,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
 | Tabs & statusbar | script-free tabs (`Ctrl+Shift+T/W/Tab`) with per-tab title/grid; statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
-| Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (profile list), Explorer (live `cwd` listing) and History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
+| Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
 Not there yet: split panes, docked panes, command palette, triggers/applets, ZMODEM,

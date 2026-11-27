@@ -68,7 +68,11 @@ impl Statusbar {
             "isConnected": host.is_connected,
         }))
         .map_err(|e| e.to_string())?;
-        self.engine.eval(&format!("__host({patch})"))?;
+        // `qsTr` follows the live language; the engine is built once, so refresh the table.
+        let lang: std::collections::BTreeMap<&str, &str> = crate::lang::pairs(host.lang).collect();
+        let lang = serde_json::to_string(&lang).map_err(|e| e.to_string())?;
+        // `eval` wraps one expression, so patch the host and the `qsTr` table with a comma chain.
+        self.engine.eval(&format!("(__host({patch}), __lang = {lang}, '')"))?;
 
         let mut body = String::from("const sb = [];");
         for item in &self.items {

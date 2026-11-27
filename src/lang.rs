@@ -1,0 +1,305 @@
+//! UI language: `application.language` in `user.config` picks a `Lang`,
+//! `t(lang, L::Key)` returns the string from the table below.
+//!
+//! ponytail: one Rust table instead of the dossier's `.locale` files; add a real
+//! loader (see `rework/docs/01-architecture.md`) when contributor-maintained
+//! translations or 5+ languages are needed.
+
+/// A UI language; `id` matches WindTerm's `application.language` value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum Lang {
+    /// English (default, and the fallback for unknown codes).
+    #[default]
+    En,
+    /// Bahasa Indonesia.
+    Id,
+}
+
+impl Lang {
+    /// The `application.language` code (`en`, `id`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Id => "id",
+        }
+    }
+
+    /// Name shown in the picker; always written in its own language.
+    pub fn label(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Id => "Bahasa Indonesia",
+        }
+    }
+
+    pub fn all() -> [Lang; 2] {
+        [Lang::En, Lang::Id]
+    }
+
+    /// Unknown/empty codes fall back to English; `id_ID.UTF-8` and `in` count as Indonesian.
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().split(['_', '-', '.', '@']).next().unwrap_or("") {
+            "id" | "in" => Lang::Id,
+            _ => Lang::En,
+        }
+    }
+
+    /// Locale of the process (`LC_ALL`/`LC_MESSAGES`/`LANG`); English when unset.
+    pub fn from_env() -> Self {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key)
+                && !value.is_empty()
+            {
+                return Self::from_id(&value);
+            }
+        }
+        Lang::En
+    }
+}
+
+/// One translatable string; each variant is a row of `EN_ID`, in the same order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(missing_docs)]
+pub enum L {
+    Settings,
+    Save,
+    Cancel,
+    Language,
+    Behaviour,
+    FontSize,
+    FontFamily,
+    FontFamilyHint,
+    Scrollback,
+    WheelLines,
+    Relock,
+    RelockHint,
+    ShellProgram,
+    ShellProgramHint,
+    WorkingDirectory,
+    ToggleCaretBlink,
+    ToggleCopyOnSelect,
+    ToggleMiddlePaste,
+    ToggleCtrlClickLink,
+    TogglePasteDialog,
+    ToggleSidebar,
+    CaptureKey,
+    ShortcutHint,
+    SaveSettings,
+    SaveSettingsFailed,
+    TabBarTooltip,
+    NewTabTooltip,
+    Sessions,
+    NewSession,
+    SessionsUnavailable,
+    SessionsEmpty,
+    LocalShellTag,
+    Edit,
+    Delete,
+    SidebarModeSessions,
+    SidebarModeExplorer,
+    SidebarModeRemote,
+    SidebarModeHistory,
+    RemotePaneMissing,
+    RemotePaneHowTo,
+    RemoteFilesTip,
+    RemoteFilesDisabledTip,
+    ExplorerParentTip,
+    Refresh,
+    DownloadFailedNoHome,
+    Downloaded,
+    RemoteListingEmpty,
+    FilterHistory,
+    NewSessionTitle,
+    EditSessionTitle,
+    LocalShellNote,
+    LocalShellCwdNote,
+    Host,
+    Port,
+    User,
+    Password,
+    PasswordHint,
+    KeyFile,
+    KeyFileHint,
+    Label,
+    SessionNameHint,
+    SftpBrowse,
+    SftpBrowseNote,
+    PasswordSessionOnly,
+    HostRequired,
+    CommandPalette,
+    CommandPaletteMenuItem,
+    CommandPaletteHint,
+    SelectAll,
+    AboutDesc,
+    License,
+    Paste,
+    PasteAltScreen,
+    ToggleOn,
+    ToggleOff,
+    Locked,
+    Unlock,
+    FindLabel,
+    FindHint,
+    EngineUnavailable,
+    ScriptFailed,
+    SessionProtocol,
+    Connected,
+    Disconnected,
+    KeyModeLocal,
+    KeyModeRemote,
+}
+
+/// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
+#[rustfmt::skip]
+static EN_ID: [(&str, &str); 86] = [
+    ("Settings", "Pengaturan"),
+    ("Save", "Simpan"),
+    ("Cancel", "Batal"),
+    ("Language", "Bahasa"),
+    ("Behaviour", "Perilaku"),
+    ("Font size (px)", "Ukuran font (px)"),
+    ("Font family", "Jenis font"),
+    ("empty = built-in font", "kosong = font bawaan"),
+    ("Scrollback (lines)", "Scrollback (baris)"),
+    ("Wheel scroll lines", "Baris gulir roda"),
+    ("Relock idle (s)", "Kunci ulang saat idle (s)"),
+    ("0 = no auto-lock", "0 = tanpa auto-lock"),
+    ("Shell program", "Program shell"),
+    ("used by new shell tabs (Ctrl+Shift+T)", "dipakai tab shell baru (Ctrl+Shift+T)"),
+    ("Working directory", "Direktori kerja"),
+    ("Blinking cursor", "Kursor berkedip"),
+    ("Copy on select", "Salin saat dipilih"),
+    ("Middle-click paste", "Tempel dengan klik tengah"),
+    ("Ctrl+click opens links", "Ctrl+klik membuka tautan"),
+    ("Ask before pasting (alt screen)", "Tanya dulu sebelum menempel (layar alt)"),
+    ("Show sidebar", "Tampilkan sidebar"),
+    ("press a key (Esc cancels)", "tekan tombol (Esc batal)"),
+    ("Shortcuts need one modifier (Ctrl/Alt/Shift).", "Shortcut butuh satu modifier (Ctrl/Alt/Shift)."),
+    ("Settings saved", "Pengaturan disimpan"),
+    ("Settings not saved: ", "Pengaturan gagal disimpan: "),
+    ("show/hide sidebar (Ctrl+Shift+B)", "tampilkan/sembunyikan sidebar (Ctrl+Shift+B)"),
+    ("New session (same as + New in the sidebar)", "Sesi baru (sama seperti + Baru di sidebar)"),
+    ("Sessions", "Sesi"),
+    ("＋ New", "＋ Baru"),
+    ("Opening new sessions is not available in this window.", "Membuka sesi baru tidak tersedia di jendela ini."),
+    ("No sessions yet. Click New to add one.", "Belum ada sesi. Klik Baru untuk menambah."),
+    ("{} (local shell)", "{} (shell lokal)"),
+    ("edit", "ubah"),
+    ("delete", "hapus"),
+    ("Sessions", "Sesi"),
+    ("Explorer", "Penjelajah"),
+    ("Remote", "Remote"),
+    ("History", "Riwayat"),
+    ("This tab has no SFTP pane.", "Tab ini tidak punya pane SFTP."),
+    ("Open an SSH session and check \"Browse remote files over SFTP\".", "Buat sesi SSH lalu centang \"Jelajahi file remote lewat SFTP\"."),
+    ("Remote files (SFTP)", "File remote (SFTP)"),
+    ("Remote files (SFTP) — open an SSH session with SFTP first", "File remote (SFTP) — buka sesi SSH dengan SFTP dulu"),
+    ("parent folder", "folder induk"),
+    ("refresh", "muat ulang"),
+    ("$HOME is unknown, download cancelled", "$HOME tidak diketahui, unduhan dibatalkan"),
+    ("{}: {} downloaded to {}", "{}: {} diunduh ke {}"),
+    ("(empty)", "(kosong)"),
+    ("filter history…", "saring riwayat…"),
+    ("New Session", "Sesi Baru"),
+    ("Edit Session", "Ubah Sesi"),
+    ("A local shell session uses `$SHELL`.", "Sesi shell lokal memakai `$SHELL`."),
+    ("The start directory follows the active tab.", "Direktori awal mengikuti tab yang sedang aktif."),
+    ("Host", "Host"),
+    ("Port", "Port"),
+    ("User", "Pengguna"),
+    ("Password", "Password"),
+    ("needs a master password to be stored", "butuh master password untuk disimpan"),
+    ("Key file", "File kunci"),
+    ("~/.ssh/id_ed25519 (optional)", "~/.ssh/id_ed25519 (opsional)"),
+    ("Label", "Label"),
+    ("session name", "nama sesi"),
+    ("Browse remote files over SFTP", "Jelajahi file remote lewat SFTP"),
+    ("Opens the Remote pane in the sidebar once connected.", "Membuka pane Remote di sidebar setelah sesi terhubung."),
+    ("This password is used for this run only; set a master password to store it.", "Password dipakai untuk sesi ini saja; set master password agar tersimpan."),
+    ("host is required", "host wajib diisi"),
+    ("Command palette", "Palet perintah"),
+    ("Command palette…", "Palet perintah…"),
+    ("filter action id / text", "saring id aksi / teks"),
+    ("Select all", "Pilih semua"),
+    ("GPU terminal emulator with SSH, SFTP, telnet and a scriptable statusbar.", "Emulator terminal GPU dengan SSH, SFTP, telnet dan statusbar yang bisa diskrip."),
+    ("MIT license", "Lisensi MIT"),
+    ("Paste", "Tempel"),
+    ("Paste {} lines into the full-screen application?", "Tempel {} baris ke aplikasi layar penuh?"),
+    ("on", "nyala"),
+    ("off", "mati"),
+    ("Screen locked. Enter the master password.", "Layar terkunci. Masukkan master password."),
+    ("Unlock", "Buka kunci"),
+    ("Find:", "Cari:"),
+    ("regex", "regex"),
+    ("script engine is not available", "engine script tidak tersedia"),
+    ("unknown action: {}", "action tidak dikenal: {}"),
+    ("Session protocol", "Protokol sesi"),
+    ("Connected", "Terhubung"),
+    ("Disconnected", "Terputus"),
+    ("Local", "Lokal"),
+    ("Remote", "Remote"),
+];
+
+/// Every `(English, translation)` pair, in table order; the script engine builds its
+/// `qsTr` lookup from this so `data/statusbar.json` needs no per-language copy.
+pub fn pairs(lang: Lang) -> impl Iterator<Item = (&'static str, &'static str)> {
+    EN_ID.iter().map(move |(en, id)| match lang {
+        Lang::En => (*en, *en),
+        Lang::Id => (*en, *id),
+    })
+}
+
+/// The string for `key` in `lang`.
+pub fn t(lang: Lang, key: L) -> &'static str {
+    let (en, id) = EN_ID[key as usize];
+    match lang {
+        Lang::En => en,
+        Lang::Id => id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_round_trip_and_locales_are_understood() {
+        assert_eq!(Lang::from_id("en"), Lang::En);
+        assert_eq!(Lang::from_id("id"), Lang::Id);
+        // Real-world locale strings, plus the legacy `in` code.
+        assert_eq!(Lang::from_id("id_ID.UTF-8"), Lang::Id);
+        assert_eq!(Lang::from_id("in"), Lang::Id);
+        assert_eq!(Lang::from_id("en_US"), Lang::En);
+        assert_eq!(Lang::from_id(""), Lang::En);
+        assert_eq!(Lang::from_id("de"), Lang::En, "unknown codes fall back to English");
+        for lang in Lang::all() {
+            assert_eq!(Lang::from_id(lang.id()), lang);
+        }
+    }
+
+    #[test]
+    fn languages_are_named_in_their_own_language() {
+        assert_eq!(Lang::En.label(), "English");
+        assert_eq!(Lang::Id.label(), "Bahasa Indonesia");
+    }
+
+    #[test]
+    fn indonesian_actually_translates() {
+        assert_eq!(t(Lang::En, L::Settings), "Settings");
+        assert_eq!(t(Lang::Id, L::Settings), "Pengaturan");
+        assert_eq!(t(Lang::Id, L::Save), "Simpan");
+        // `qsTr` placeholders survive so `String.prototype.arg`/`format` still work.
+        assert!(t(Lang::Id, L::PasteAltScreen).contains("{}"));
+        assert!(t(Lang::Id, L::Downloaded).matches("{}").count() == 3);
+    }
+
+    #[test]
+    fn pairs_cover_every_row_and_english_maps_to_itself() {
+        let count = pairs(Lang::En).count();
+        assert!(count > 80, "only {count} entries");
+        assert!(pairs(Lang::En).all(|(en, tr)| en == tr));
+        assert!(pairs(Lang::Id).any(|(en, tr)| en != tr), "no Indonesian difference at all");
+        // Every row is at least a real, non-empty string.
+        assert!(pairs(Lang::Id).all(|(_, tr)| !tr.is_empty()));
+    }
+}

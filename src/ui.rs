@@ -1,5 +1,6 @@
 //! egui renderer for one session + keyboard input -> PTY bytes (cells drawn per run).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use eframe::egui::{
 };
 
 use crate::data::Registry;
+use crate::lang::{L, Lang, t};
 use crate::menu::{Item, Menubar};
 use crate::script::Engine;
 use crate::session::Session;
@@ -82,20 +84,34 @@ pub type SessionSpawn = std::sync::Arc<
     dyn Fn(&crate::session::store::StoredSession, Option<String>) -> Result<Opened, String>,
 >;
 
+/// See `TermApp::new`: the spawn/CLI options are passed straight through from the CLI.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     session: Box<dyn Session>,
     lock: Option<(Profile, String)>,
     protocol: &str,
     spawn: Option<Spawn>,
     session_spawn: Option<SessionSpawn>,
+    shell: Option<ShellSpawn>,
+    lang: Option<Lang>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let lock = lock.map(|(profile, password)| LockState::new(profile, &password));
     let protocol = protocol.to_owned();
+    let (width, height) = match &shell {
+        Some(shell) => {
+            let font = shell.settings.font_size;
+            (
+                f32::from(shell.columns) * font * 0.6 + 260.0,
+                f32::from(shell.rows) * font * 1.25 + 80.0,
+            )
+        }
+        None => (960.0, 600.0),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("neoterm")
             .with_app_id("neoterm")
-            .with_inner_size([960.0, 600.0])
+            .with_inner_size([width, height])
             .with_min_inner_size([160.0, 80.0]),
         ..Default::default()
     };
@@ -103,7 +119,7 @@ pub fn run(
         "neoterm",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(TermApp::new(session, lock, protocol, spawn, session_spawn, cc)))
+            Ok(Box::new(TermApp::new(session, lock, protocol, spawn, session_spawn, shell, lang, cc)))
         }),
 
     )?;
@@ -162,6 +178,8 @@ enum MenuCommand {
     Palette,
     /// Whole-window zoom; `Zoom(1.0)` resets it.
     Zoom(f32),
+    /// GUI Settings dialog (`Window.OpenSettings`).
+    Settings,
     ToggleSidebar,
     About,
     Quit,
@@ -353,6 +371,23 @@ struct TermApp {
     session_form: Option<SessionForm>,
     /// Session whose password was not sealed; kept for this run.
     pending_password: Option<crate::session::store::StoredSession>,
+    /// Alt-screen paste waiting for confirmation (`terminal.altScreen.pasteDialog`).
+    pending_paste: Option<String>,
+    /// GUI Settings dialog state (`Window.OpenSettings` / Ctrl+Shift+,).
+    settings_open: bool,
+    /// Cached `user.config` values the GUI can edit; `settings_changed` applies them.
+    settings: Settings,
+    /// `(toggle, captured label)` while the dialog waits for a shortcut; `None` = not capturing.
+    capture: Option<(Toggle, String)>,
+    /// UI language (`application.language`); copied from `Settings` and changed live.
+    lang: Lang,
+}
+
+/// UI string for the current language (kept short because it is used ~100 times).
+impl TermApp {
+    fn tr(&self, key: L) -> &'static str {
+        t(self.lang, key)
+    }
 }
 
 /// Add/edit dialog state for one saved session (`uuid` empty = new).
@@ -433,7 +468,13 @@ impl TermApp {
             let screen = self.screen();
             (screen.columns() as u16, screen.screen_lines() as u16)
         };
-        crate::script::Host { columns, rows, protocol: self.protocol.clone(), ..Default::default() }
+        crate::script::Host {
+            columns,
+            rows,
+            protocol: self.protocol.clone(),
+            lang: self.lang,
+            ..Default::default()
+        }
     }
 
     /// Recompute the status line through JS; called every 500 ms, not every frame.
@@ -530,13 +571,13 @@ impl TermApp {
                 }
                 // An entry without a mapped action shows disabled, never hidden.
                 Item::Action { label, id } if id.is_empty() && is_command_bar(label, "commandPalette") => {
-                    if ui.button("Command palette…").clicked() {
+                    if ui.button(self.tr(L::CommandPaletteMenuItem)).clicked() {
                         ui.close();
                         *command = Some(MenuCommand::Palette);
                     }
                 }
                 Item::Action { label, id } if id.is_empty() && is_command_bar(label, "selectAll") => {
-                    if ui.button("Select all").clicked() {
+                    if ui.button(self.tr(L::SelectAll)).clicked() {
                         ui.close();
                         *command = Some(MenuCommand::SelectAll);
                     }
@@ -582,6 +623,9 @@ impl TermApp {
             "Text.ZoomIn" => Some(MenuCommand::Zoom(self.zoom + ZOOM_STEP)),
             "Text.ZoomOut" => Some(MenuCommand::Zoom(self.zoom - ZOOM_STEP)),
             "Text.ResetZoom" => Some(MenuCommand::Zoom(1.0)),
+            "Window.OpenSettings" | "Terminal.OpenDefaultSessionSettings" => {
+                Some(MenuCommand::Settings)
+            }
             _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
                 Some(MenuCommand::FullScreen(self.fullscreen))
             }
@@ -604,9 +648,7 @@ impl TermApp {
             MenuCommand::Paste => {
                 let mode = self.screen().mode();
                 let text = clipboard_read(false);
-                if !text.is_empty() {
-                    let _ = self.session().write(&paste_bytes(&text, mode));
-                }
+                self.paste_text(&text, mode);
             }
             MenuCommand::FullScreen(current) => {
                 self.fullscreen = !current;
@@ -629,6 +671,7 @@ impl TermApp {
                 self.palette_query.clear();
             }
             MenuCommand::Zoom(factor) => self.set_zoom(ctx, factor),
+            MenuCommand::Settings => self.settings_open = true,
             MenuCommand::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             MenuCommand::SelectAll => {
                 let (rows, columns) = {
@@ -650,7 +693,7 @@ impl TermApp {
         let result = self
             .statusbar
             .as_ref()
-            .ok_or_else(|| "engine script tidak tersedia".to_owned())
+            .ok_or_else(|| self.tr(L::EngineUnavailable).to_owned())
             .and_then(|statusbar| crate::menu::run_action(statusbar.engine(), id));
         self.status_line = match result {
             Ok(output) if output.is_empty() => id.to_owned(),
@@ -685,14 +728,15 @@ impl TermApp {
     fn palette(&mut self, ctx: &egui::Context) {
         let hits = self.search_actions(&self.palette_query);
         let mut chosen = None;
-        egui::Window::new("Command palette")
+        let lang = self.lang;
+        egui::Window::new(t(lang, L::CommandPalette))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0))
             .show(ctx, |ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.palette_query)
-                        .hint_text("filter action id / text")
+                        .hint_text(t(lang, L::CommandPaletteHint))
                         .desired_width(320.0),
                 );
                 field.request_focus();
@@ -723,6 +767,7 @@ impl TermApp {
     fn about(&mut self, ctx: &egui::Context) {
         let mut open = self.about_open;
         let mut escape = false;
+        let lang = self.lang;
         egui::Window::new("About NeoTerm")
             .collapsible(false)
             .resizable(false)
@@ -731,19 +776,293 @@ impl TermApp {
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("NeoTerm").heading());
                 ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("GPU terminal emulator with SSH, SFTP, telnet and a scriptable statusbar.");
+                ui.label(t(lang, L::AboutDesc));
                 ui.separator();
                 if ui.link(HOMEPAGE).clicked() {
                     open_link(HOMEPAGE);
                 }
-                ui.label("MIT license");
+                ui.label(t(lang, L::License));
                 escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             });
         self.about_open = open && !escape;
     }
 
+    /// GUI Settings (`Window.OpenSettings`): every option this app actually honours.
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let lang_before = self.settings.lang;
+        let mut open = true;
+        let mut changed = false;
+        let mut save = false;
+        let mut cancel = false;
+        let mut capture = self.capture.take();
+        let family_before = self.settings.font_family.clone();
+        // The language may change in the dialog; `t` with this copy avoids borrowing `self`
+        // while a widget holds a `&mut` to one of its fields.
+        let lang = self.lang;
+        // While capturing, Esc cancels and any modified key becomes the new shortcut.
+        if capture.is_some() {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                        Some((*key, *modifiers))
+                    }
+                    _ => None,
+                })
+            });
+            if let Some((key, modifiers)) = pressed {
+                if key == Key::Escape {
+                    capture = None;
+                } else if modifiers.any() {
+                    let label = Binding::new(key, modifiers).label();
+                    if let Some((toggle, _)) = capture.take()
+                        && !label.is_empty()
+                    {
+                        self.settings.bindings.insert(toggle, label);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        egui::Window::new(t(lang, L::Settings))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            // Keep the title and the Save/Cancel row on screen even on a short window.
+            .max_height(ctx.content_rect().height() * 0.9)
+            .vscroll(true)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Grid::new("settings-values").num_columns(2).spacing([12.0, 6.0]).show(
+                    ui,
+                    |ui| {
+                        settings_row(ui, t(lang, L::FontSize), false, |ui| {
+                            changed |= ui
+                                .add(egui::Slider::new(
+                                    &mut self.settings.font_size,
+                                    FONT_MIN..=FONT_MAX,
+                                ))
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::FontFamily), false, |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.font_family)
+                                        .hint_text(t(lang, L::FontFamilyHint))
+                                        .desired_width(240.0),
+                                )
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::Scrollback), false, |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.settings.scrollback)
+                                        .range(100..=SCROLLBACK_MAX)
+                                        .speed(500.0),
+                                )
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::WheelLines), false, |ui| {
+                            changed |= ui
+                                .add(egui::Slider::new(&mut self.settings.wheel_lines, 1.0..=20.0))
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::Relock), false, |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.settings.relock_idle)
+                                        .range(0.0..=7200.0)
+                                        .speed(10.0),
+                                )
+                                .on_hover_text(t(lang, L::RelockHint))
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::ShellProgram), false, |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.shell_program)
+                                        .hint_text("$SHELL")
+                                        .desired_width(240.0),
+                                )
+                                .on_hover_text(t(lang, L::ShellProgramHint))
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::WorkingDirectory), false, |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.working_directory)
+                                        .hint_text("~")
+                                        .desired_width(240.0),
+                                )
+                                .changed();
+                        });
+                        settings_row(ui, t(lang, L::Language), false, |ui| {
+                            let mut chosen = self.settings.lang;
+                            egui::ComboBox::from_id_salt("settings-language")
+                                .selected_text(chosen.label())
+                                .show_ui(ui, |ui| {
+                                    for lang in Lang::all() {
+                                        ui.selectable_value(&mut chosen, lang, lang.label());
+                                    }
+                                });
+                            if chosen != self.settings.lang {
+                                self.settings.set_lang(chosen);
+                                changed = true;
+                            }
+                        });
+                    },
+                );
+                ui.separator();
+                let lang = self.lang;
+                ui.label(egui::RichText::new(t(lang, L::Behaviour)).strong());
+                egui::Grid::new("settings-toggles").num_columns(3).spacing([12.0, 6.0]).show(
+                    ui,
+                    |ui| {
+                        for toggle in Toggle::all() {
+                            let mut on = self.settings.get(toggle);
+                            if ui.checkbox(&mut on, t(lang, toggle.label_key())).changed() {
+                                self.settings.set(toggle, on);
+                                changed = true;
+                            }
+                            let waiting = capture.as_ref().is_some_and(|(t, _)| *t == toggle);
+                            let bound =
+                                self.settings.bindings.get(&toggle).cloned().unwrap_or_default();
+                            let shown = if waiting {
+                                t(lang, L::CaptureKey).to_owned()
+                            } else if bound.is_empty() {
+                                "—".to_owned()
+                            } else {
+                                bound.clone()
+                            };
+                            ui.label(egui::RichText::new(shown).monospace());
+                            ui.horizontal(|ui| {
+                                if ui.button("Set").clicked() {
+                                    capture = Some((toggle, String::new()));
+                                }
+                                if !bound.is_empty() && ui.button("Clear").clicked() {
+                                    self.settings.bindings.remove(&toggle);
+                                    changed = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    },
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}\n{}",
+                        self.profile.name,
+                        "— user.config",
+                        t(lang, L::ShortcutHint)
+                    ))
+                    .weak(),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        save = ui.button(t(lang, L::Save)).clicked();
+                        cancel = ui.button(t(lang, L::Cancel)).clicked();
+                    });
+                });
+                cancel |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            });
+        self.capture = capture;
+        if changed {
+            // Font/scrollback/sidebar apply at once; the rest take effect where they are read.
+            let family_changed = family_before != self.settings.font_family;
+            if lang_before != self.settings.lang {
+                self.lang = self.settings.lang;
+            }
+            self.settings_changed(ctx, family_changed);
+        }
+        if save {
+            match self.settings.write(&self.profile) {
+                Ok(()) => self.show_status(self.tr(L::SaveSettings)),
+                Err(error) => {
+                    let message =
+                        format!("{}{error}", self.tr(L::SaveSettingsFailed));
+                    self.show_status(&message);
+                }
+            }
+        }
+        if cancel {
+            // Back out: re-read the profile so live-applied changes are undone.
+            self.settings = Settings::read(&self.profile);
+            self.lang = self.settings.lang;
+            self.settings_changed(ctx, family_before != self.settings.font_family);
+        }
+        self.settings_open = open && !save && !cancel;
+    }
+
+    /// Paste into the session; with `terminal.altScreen.pasteDialog` on, a multi-line paste
+    /// into the alt screen asks first (automatic pastes must not run commands in a TUI).
+    fn paste_text(&mut self, text: &str, mode: TermMode) {
+        if text.is_empty() {
+            return;
+        }
+        if self.settings.paste_dialog
+            && mode.contains(TermMode::ALT_SCREEN)
+            && text.contains('\n')
+        {
+            self.pending_paste = Some(text.to_owned());
+            return;
+        }
+        let _ = self.session().write(&paste_bytes(text, mode));
+    }
+
+    /// Confirm dialog for an alt-screen paste; Enter = paste, Esc = cancel.
+    fn paste_dialog(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.pending_paste.clone() else {
+            return;
+        };
+        let mode = self.screen().mode();
+        let lang = self.lang;
+        let mut decision = None;
+        egui::Window::new(t(lang, L::Paste))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(t(lang, L::PasteAltScreen).replace("{}", &text.lines().count().to_string()));
+                ui.add(
+                    egui::TextEdit::multiline(&mut text.as_str())
+                        .desired_rows(4)
+                        .desired_width(400.0)
+                        .interactive(false),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Paste)).clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            decision = Some(false);
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    decision = Some(true);
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        if decision == Some(true) {
+            let _ = self.session().write(&paste_bytes(&text, mode));
+        }
+        if decision.is_some() {
+            self.pending_paste = None;
+        }
+    }
+
     /// Tab bar: pick a tab, close per tab, open a new one (Ctrl+Shift+T).
     fn tab_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         egui::TopBottomPanel::top("tabs")
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
             .show(ctx, |ui| {
@@ -751,7 +1070,7 @@ impl TermApp {
                     // MobaXterm-style toolbar toggle for the sidebar.
                     if ui
                         .add(egui::Button::new("☰").selected(self.sidebar_open))
-                        .on_hover_text("show/hide sidebar (Ctrl+Shift+B)")
+                        .on_hover_text(t(lang, L::TabBarTooltip))
                         .clicked()
                     {
                         self.sidebar_open = !self.sidebar_open;
@@ -773,7 +1092,7 @@ impl TermApp {
                     if self.session_spawn.is_some()
                         && ui
                             .button("+")
-                            .on_hover_text("New session (sama seperti + New di sidebar)")
+                            .on_hover_text(t(lang, L::NewTabTooltip))
                             .clicked()
                     {
                         // Identical to the sidebar `+ New`: the same New Session dialog.
@@ -805,6 +1124,7 @@ impl TermApp {
         if !self.sidebar_open {
             return;
         }
+        let lang = self.lang;
         egui::SidePanel::left("sidebar")
             .resizable(true)
             .default_width(260.0)
@@ -812,15 +1132,15 @@ impl TermApp {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        self.rail_button(ui, SidebarMode::Sessions, "🗂", "Sessions");
-                        self.rail_button(ui, SidebarMode::Explorer, "📁", "Explorer");
+                        self.rail_button(ui, SidebarMode::Sessions, "🗂", t(lang, L::SidebarModeSessions));
+                        self.rail_button(ui, SidebarMode::Explorer, "📁", t(lang, L::SidebarModeExplorer));
                         let remote_tip = if self.has_remote() {
-                            "Remote files (SFTP)"
+                            t(lang, L::RemoteFilesTip)
                         } else {
-                            "Remote files (SFTP) — buka sesi SSH dengan SFTP dulu"
+                            t(lang, L::RemoteFilesDisabledTip)
                         };
                         self.rail_button(ui, SidebarMode::Remote, "🛰", remote_tip);
-                        self.rail_button(ui, SidebarMode::History, "🕘", "History");
+                        self.rail_button(ui, SidebarMode::History, "🕘", t(lang, L::SidebarModeHistory));
                     });
                     ui.separator();
                     ui.vertical(|ui| {
@@ -848,15 +1168,16 @@ impl TermApp {
         let mut connect = None;
         let mut edit = None;
         let mut remove = None;
+        let lang = self.lang;
 
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Sessions").strong());
-            if ui.small_button("＋ New").clicked() {
+            ui.label(egui::RichText::new(t(lang, L::Sessions)).strong());
+            if ui.small_button(t(lang, L::NewSession)).clicked() {
                 self.open_new_session_form();
             }
         });
         if self.session_spawn.is_none() {
-            ui.weak("Membuka sesi baru tidak tersedia di jendela ini.");
+            ui.weak(t(lang, L::SessionsUnavailable));
         }
         ui.separator();
 
@@ -869,7 +1190,7 @@ impl TermApp {
                     SessionKind::Telnet => "📡",
                 };
                 let tip = if session.target.is_empty() {
-                    format!("{} (shell lokal)", session.label)
+                    t(lang, L::LocalShellTag).replace("{}", &session.label)
                 } else {
                     format!(
                         "{} — {}:{} [{}]",
@@ -885,16 +1206,16 @@ impl TermApp {
                     if ui.button(label).on_hover_text(tip).clicked() {
                         connect = Some(session.clone());
                     }
-                    if ui.small_button("✎").on_hover_text("edit").clicked() {
+                    if ui.small_button("✎").on_hover_text(t(lang, L::Edit)).clicked() {
                         edit = Some(session.clone());
                     }
-                    if ui.small_button("🗑").on_hover_text("delete").clicked() {
+                    if ui.small_button("🗑").on_hover_text(t(lang, L::Delete)).clicked() {
                         remove = Some(session.uuid.clone());
                     }
                 });
             }
             if self.sessions.is_empty() {
-                ui.weak("Belum ada session. Klik New untuk menambah.");
+                ui.weak(t(lang, L::SessionsEmpty));
             }
         });
 
@@ -921,8 +1242,9 @@ impl TermApp {
         }
 
         let mut navigate: Option<Option<String>> = None;
+        let lang = self.lang;
         ui.horizontal(|ui| {
-            if ui.small_button("⬆").on_hover_text("parent folder").clicked() {
+            if ui.small_button("⬆").on_hover_text(t(lang, L::ExplorerParentTip)).clicked() {
                 navigate = Some(
                     std::path::Path::new(&self.explorer_path)
                         .parent()
@@ -983,7 +1305,7 @@ impl TermApp {
     /// Open a saved session as a new tab through the protocol factory.
     fn open_session(&mut self, session: &crate::session::store::StoredSession) {
         let Some(session_spawn) = self.session_spawn.clone() else {
-            self.show_status("tidak bisa membuka sesi baru pada jendela ini");
+            self.show_status(self.tr(L::SessionsUnavailable));
             return;
         };
         // A local Shell starts in the active tab's directory, same as Ctrl+Shift+T.
@@ -1024,7 +1346,9 @@ impl TermApp {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        egui::Window::new(if form.uuid.is_empty() { "New Session" } else { "Edit Session" })
+        let lang = self.lang;
+        let title = if form.uuid.is_empty() { L::NewSessionTitle } else { L::EditSessionTitle };
+        egui::Window::new(t(lang, title))
             .collapsible(false)
             .resizable(false)
             .default_width(440.0)
@@ -1044,50 +1368,50 @@ impl TermApp {
                     ui.set_min_width(400.0);
                     let kind = form.kind();
                     if kind == SessionKind::Shell {
-                        ui.label("Sesi shell lokal memakai `$SHELL`.");
-                        ui.weak("Direktori awal mengikuti tab yang sedang aktif.");
+                        ui.label(t(lang, L::LocalShellNote));
+                        ui.weak(t(lang, L::LocalShellCwdNote));
                     }
                     if kind != SessionKind::Shell {
-                        form_row(ui, "Host", |ui| {
+                        form_row(ui, t(lang, L::Host), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut form.host)
-                                    .hint_text("hostname atau IP")
+                                    .hint_text("hostname / IP")
                                     .desired_width(240.0),
                             );
                         });
-                        form_row(ui, "Port", |ui| {
+                        form_row(ui, t(lang, L::Port), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut form.port).desired_width(80.0),
                             );
                         });
                     }
                     if kind == SessionKind::Ssh {
-                        form_row(ui, "User", |ui| {
+                        form_row(ui, t(lang, L::User), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut form.user)
                                     .hint_text("user")
                                     .desired_width(240.0),
                             );
                         });
-                        form_row(ui, "Password", |ui| {
+                        form_row(ui, t(lang, L::Password), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut form.password)
                                     .password(true)
-                                    .hint_text("butuh master password untuk disimpan")
+                                    .hint_text(t(lang, L::PasswordHint))
                                     .desired_width(240.0),
                             );
                         });
-                        form_row(ui, "Key file", |ui| {
+                        form_row(ui, t(lang, L::KeyFile), |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut form.key)
-                                    .hint_text("~/.ssh/id_ed25519 (opsional)")
+                                    .hint_text(t(lang, L::KeyFileHint))
                                     .desired_width(240.0),
                             );
                         });
                     }
-                    form_row(ui, "Label", |ui| {
+                    form_row(ui, t(lang, L::Label), |ui| {
                         let hint = if form.host.trim().is_empty() {
-                            "nama sesi".to_owned()
+                            t(lang, L::SessionNameHint).to_owned()
                         } else {
                             form.host.clone()
                         };
@@ -1099,8 +1423,8 @@ impl TermApp {
                     });
                     if kind == SessionKind::Ssh {
                         ui.separator();
-                        ui.checkbox(&mut form.sftp, "Jelajah file remote lewat SFTP");
-                        ui.weak("Membuka pane Remote di sidebar setelah sesi terhubung.");
+                        ui.checkbox(&mut form.sftp, t(lang, L::SftpBrowse));
+                        ui.weak(t(lang, L::SftpBrowseNote));
                     }
                 });
                 if let Some(error) = &form.error {
@@ -1110,13 +1434,13 @@ impl TermApp {
                 if let Some(pending) = &self.pending_password
                     && pending.uuid == form.uuid
                 {
-                    ui.weak("Password dipakai untuk sesi ini saja; set master password agar tersimpan.");
+                    ui.weak(t(lang, L::PasswordSessionOnly));
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        save = ui.button("Save").clicked();
-                        cancel = ui.button("Cancel").clicked();
+                        save = ui.button(t(lang, L::Save)).clicked();
+                        cancel = ui.button(t(lang, L::Cancel)).clicked();
                     });
                 });
                 cancel |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -1147,7 +1471,7 @@ impl TermApp {
     fn store_session(&mut self, form: &mut SessionForm) -> Result<(), String> {
         let kind = form.kind();
         if kind != SessionKind::Shell && form.host.trim().is_empty() {
-            return Err("host wajib diisi".to_owned());
+            return Err(self.tr(L::HostRequired).to_owned());
         }
         if form.uuid.is_empty() {
             form.uuid = crate::session::store::uuid();
@@ -1232,23 +1556,24 @@ impl TermApp {
     /// Remote pane: parent button, listing, and download on click.
     fn ui_remote(&mut self, ui: &mut egui::Ui) {
         if !self.has_remote() {
-            ui.weak("Tab ini tidak punya pane SFTP.");
-            ui.weak("Buat sesi SSH lalu centang \"Jelajah file remote lewat SFTP\".");
+            ui.weak(self.tr(L::RemotePaneMissing));
+            ui.weak(self.tr(L::RemotePaneHowTo));
             return;
         }
         if !self.tabs[self.active].remote_loaded {
             self.refresh_remote();
         }
 
+        let lang = self.lang;
         let mut navigate: Option<String> = None;
         ui.horizontal(|ui| {
-            if ui.small_button("⬆").on_hover_text("folder induk").clicked() {
+            if ui.small_button("⬆").on_hover_text(self.tr(L::ExplorerParentTip)).clicked() {
                 let path = self.tabs[self.active].remote_path.clone();
                 navigate = crate::sftp::parent_of(&path);
             }
             let path = self.tabs[self.active].remote_path.clone();
             ui.label(egui::RichText::new(short_path(&path)).strong()).on_hover_text(&path);
-            if ui.small_button("⟳").on_hover_text("refresh").clicked() {
+            if ui.small_button("⟳").on_hover_text(t(lang, L::Refresh)).clicked() {
                 self.refresh_remote();
             }
         });
@@ -1270,7 +1595,7 @@ impl TermApp {
                 }
             }
             if entries.is_empty() {
-                ui.weak("(kosong)");
+                ui.weak(t(lang, L::RemoteListingEmpty));
             }
         });
 
@@ -1295,7 +1620,7 @@ impl TermApp {
         let dir = std::env::var("HOME")
             .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"));
         let Ok(dir) = dir else {
-            self.show_status("$HOME tidak diketahui, unduhan dibatalkan");
+            self.show_status(self.tr(L::DownloadFailedNoHome));
             return;
         };
         let result = match self.tabs[self.active].remote.as_ref() {
@@ -1304,8 +1629,11 @@ impl TermApp {
         };
         match result {
             Ok(report) => {
-                let message =
-                    format!("{name}: {} diunduh ke {}", human_size(report.bytes), dir.display());
+                let message = self
+                    .tr(L::Downloaded)
+                    .replace("{}", &name)
+                    .replacen("{}", &human_size(report.bytes), 1)
+                    .replacen("{}", &dir.display().to_string(), 1);
                 self.show_status(message.as_str());
             }
             Err(error) => {
@@ -1317,7 +1645,10 @@ impl TermApp {
 
 
     fn ui_history(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("filter history…"));
+        let lang = self.lang;
+        ui.add(
+            egui::TextEdit::singleline(&mut self.history_query).hint_text(t(lang, L::FilterHistory)),
+        );
         let query = self.history_query.to_lowercase();
         let mut to_send = None;
 
@@ -1522,17 +1853,324 @@ struct Style {
     strike: bool,
 }
 
+/// Launch settings for the local shell: `$SHELL`, extra args and a starting directory.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ShellCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+}
+
+impl ShellCommand {
+    /// The login shell from `$SHELL` (or `sh`); used when nothing is configured.
+    pub fn default_program() -> String {
+        std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
+    }
+}
+
+/// Dialog plumbed from the CLI: session, protocol, columns/rows and the resolved settings.
+pub struct ShellSpawn {
+    /// Settings loaded once at startup (GUI edits write the profile, they do not re-read it).
+    pub settings: Settings,
+    pub columns: u16,
+    pub rows: u16,
+    /// Open the Settings dialog at startup (`--settings`).
+    pub open_settings: bool,
+}
+/// Cache of every option the GUI can change; keys mirror `user.config` (WindTerm names).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    font_size: f32,
+    font_family: String,
+    scrollback: usize,
+    wheel_lines: f32,
+    caret_blink: bool,
+    copy_on_select: bool,
+    middle_paste: bool,
+    ctrl_click_link: bool,
+    paste_dialog: bool,
+    sidebar: bool,
+    relock_idle: f32,
+    shell_program: String,
+    working_directory: String,
+    /// UI language, stored as `application.language` (`en` / `id`).
+    lang: Lang,
+    /// Shortcut per toggle, stored as text under `keymaps.<option key>`.
+    bindings: BTreeMap<Toggle, String>,
+}
+
+/// A boolean option with an optional shortcut; `key()` is the `user.config` name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Toggle {
+    CaretBlink,
+    CopyOnSelect,
+    MiddlePaste,
+    CtrlClickLink,
+    PasteDialog,
+    Sidebar,
+}
+
+/// Sidebar toggle shortcut; falls back to this when the user binds nothing else.
+const DEFAULT_SIDEBAR_BINDING: &str = "Ctrl+Shift+B";
+
+/// Shortcuts for the six toggles; `user.config` `keymaps.*` entries override these.
+const DEFAULT_BINDINGS: &[(Toggle, &str)] = &[
+    (Toggle::CaretBlink, "Ctrl+Shift+U"),
+    (Toggle::CopyOnSelect, "Ctrl+Shift+Y"),
+    (Toggle::MiddlePaste, "Ctrl+Shift+J"),
+    (Toggle::CtrlClickLink, "Ctrl+Shift+K"),
+    (Toggle::PasteDialog, "Ctrl+Shift+L"),
+    (Toggle::Sidebar, DEFAULT_SIDEBAR_BINDING),
+];
+
+
+const FONT_MIN: f32 = 6.0;
+const FONT_MAX: f32 = 48.0;
+const DEFAULT_FONT_SIZE: f32 = 14.0;
+const DEFAULT_SCROLLBACK: usize = 10_000;
+const SCROLLBACK_MAX: usize = 1_000_000;
+const DEFAULT_WHEEL_LINES: f32 = 3.0;
+
+/// `Ctrl`/`Shift`/`Alt` + one key; the label round-trips through `user.config` as text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Binding {
+    key: Key,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+}
+
+/// Placeholder key meaning "no shortcut bound".
+const DEFAULT_BINDING_KEY: Key = Key::Escape;
+
+impl Binding {
+    fn new(key: Key, modifiers: Modifiers) -> Self {
+        Self { key, ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt }
+    }
+
+    /// `Ctrl+Shift+B`; empty for an unmodified placeholder so it is not shown.
+    fn label(&self) -> String {
+        if self.key == DEFAULT_BINDING_KEY && !self.ctrl && !self.shift && !self.alt {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        for (on, name) in [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")] {
+            if on {
+                parts.push(name.to_owned());
+            }
+        }
+        parts.push(format!("{:?}", self.key));
+        parts.join("+")
+    }
+}
+
+impl Toggle {
+    fn all() -> [Toggle; 6] {
+        [
+            Toggle::CaretBlink,
+            Toggle::CopyOnSelect,
+            Toggle::MiddlePaste,
+            Toggle::CtrlClickLink,
+            Toggle::PasteDialog,
+            Toggle::Sidebar,
+        ]
+    }
+
+    /// `text.caretBlink` and friends: the `user.config` key this toggle writes.
+    fn key(self) -> &'static str {
+        match self {
+            Toggle::CaretBlink => "text.caretBlink",
+            Toggle::CopyOnSelect => "text.autoCopySelection",
+            Toggle::MiddlePaste => "terminal.mouseTracking.middleClick",
+            Toggle::CtrlClickLink => "terminal.hotSpot",
+            Toggle::PasteDialog => "terminal.altScreen.pasteDialog",
+            Toggle::Sidebar => "application.showSidebar",
+        }
+    }
+
+    /// The `L` row for the label shown in the dialog (`Toggle` has no text of its own).
+    fn label_key(self) -> L {
+        match self {
+            Toggle::CaretBlink => L::ToggleCaretBlink,
+            Toggle::CopyOnSelect => L::ToggleCopyOnSelect,
+            Toggle::MiddlePaste => L::ToggleMiddlePaste,
+            Toggle::CtrlClickLink => L::ToggleCtrlClickLink,
+            Toggle::PasteDialog => L::TogglePasteDialog,
+            Toggle::Sidebar => L::ToggleSidebar,
+        }
+    }
+
+    /// Where the shortcut text lives: `keymaps.<key>`.
+    fn binding_key(self) -> String {
+        format!("keymaps.{}", self.key())
+    }
+}
+
+/// One labelled row in the Settings dialog; `long` widens the label column for shortcuts.
+fn settings_row(ui: &mut egui::Ui, label: &str, long: bool, field: impl FnOnce(&mut egui::Ui)) {
+    let width = if long { 220.0 } else { 170.0 };
+    ui.add_sized([width, 20.0], egui::Label::new(label));
+    field(ui);
+    ui.end_row();
+}
+
+impl Settings {
+    /// Defaults with `user.config` layered on top; unreadable values keep the default.
+    pub fn read(profile: &Profile) -> Self {
+        let config = profile.config_map();
+        let number = |key: &str| config.get(key).and_then(serde_json::Value::as_f64);
+        let text = |key: &str| {
+            config.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+        };
+        let flag = |key: &str, default: bool| {
+            config.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default)
+        };
+        let bindings = Toggle::all()
+            .into_iter()
+            .filter_map(|toggle| {
+                let key = toggle.binding_key();
+                let stored = text(&key);
+                if config.contains_key(&key) {
+                    // An empty string is an explicit "cleared"; a value means a custom shortcut.
+                    return (!stored.is_empty()).then_some((toggle, stored));
+                }
+                DEFAULT_BINDINGS
+                    .iter()
+                    .find(|(other, _)| *other == toggle)
+                    .map(|(_, label)| (toggle, (*label).to_owned()))
+            })
+            .collect();
+        Self {
+            font_size: number("text.fontSize")
+                .map(|value| value as f32)
+                .unwrap_or(DEFAULT_FONT_SIZE)
+                .clamp(FONT_MIN, FONT_MAX),
+            font_family: text("text.fontFamily1"),
+            scrollback: number("window.scrollbackLimit")
+                .map(|value| value as usize)
+                .unwrap_or(DEFAULT_SCROLLBACK)
+                .min(SCROLLBACK_MAX),
+            wheel_lines: number("window.mouseWheelScrollLines")
+                .map(|value| value as f32)
+                .unwrap_or(DEFAULT_WHEEL_LINES)
+                .clamp(1.0, 20.0),
+            caret_blink: flag("text.caretBlink", true),
+            copy_on_select: flag("text.autoCopySelection", true),
+            middle_paste: flag("terminal.mouseTracking.middleClick", true),
+            ctrl_click_link: flag("terminal.hotSpot", true),
+            paste_dialog: flag("terminal.altScreen.pasteDialog", true),
+            sidebar: flag("application.showSidebar", true),
+            relock_idle: number("application.lockScreenTimeout")
+                .map(|value| value as f32)
+                .unwrap_or(0.0)
+                .clamp(0.0, 7200.0),
+            shell_program: text("shell.target"),
+            working_directory: text("process.workingDirectory"),
+            // `application.language` wins; without it the locale (and `NEOTERM_LANG`) decides.
+            lang: match config.get("application.language").and_then(serde_json::Value::as_str) {
+                Some(code) if !code.is_empty() => Lang::from_id(code),
+                _ => std::env::var("NEOTERM_LANG")
+                    .ok()
+                    .filter(|code| !code.is_empty())
+                    .map_or_else(Lang::from_env, |code| Lang::from_id(&code)),
+            },
+            bindings,
+        }
+    }
+
+    /// Force the language for this run (`--lang`) or from the Settings dialog.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
+    fn get(&self, toggle: Toggle) -> bool {
+        match toggle {
+            Toggle::CaretBlink => self.caret_blink,
+            Toggle::CopyOnSelect => self.copy_on_select,
+            Toggle::MiddlePaste => self.middle_paste,
+            Toggle::CtrlClickLink => self.ctrl_click_link,
+            Toggle::PasteDialog => self.paste_dialog,
+            Toggle::Sidebar => self.sidebar,
+        }
+    }
+
+    fn set(&mut self, toggle: Toggle, on: bool) {
+        match toggle {
+            Toggle::CaretBlink => self.caret_blink = on,
+            Toggle::CopyOnSelect => self.copy_on_select = on,
+            Toggle::MiddlePaste => self.middle_paste = on,
+            Toggle::CtrlClickLink => self.ctrl_click_link = on,
+            Toggle::PasteDialog => self.paste_dialog = on,
+            Toggle::Sidebar => self.sidebar = on,
+        }
+    }
+
+    /// Persist every key; `config_map` is merged first so unrelated keys survive.
+    pub fn write(&self, profile: &Profile) -> Result<(), String> {
+        let mut config = profile.config_map();
+        // f32 -> f64 prints 1.399999976158142; keep the JSON readable.
+        let tidy = |value: f32| -> f64 { format!("{value:.1}").parse().unwrap_or(f64::from(value)) };
+        for (key, value) in [
+            ("text.fontSize", serde_json::json!(tidy(self.font_size))),
+            ("text.fontFamily1", serde_json::json!(self.font_family)),
+            ("window.scrollbackLimit", serde_json::json!(self.scrollback)),
+            ("window.mouseWheelScrollLines", serde_json::json!(tidy(self.wheel_lines))),
+            ("application.lockScreenTimeout", serde_json::json!(tidy(self.relock_idle))),
+            ("shell.target", serde_json::json!(self.shell_program)),
+            ("process.workingDirectory", serde_json::json!(self.working_directory)),
+            ("application.language", serde_json::json!(self.lang.id())),
+        ] {
+            config.insert(key.to_owned(), value);
+        }
+        for toggle in Toggle::all() {
+            config.insert(toggle.key().to_owned(), serde_json::json!(self.get(toggle)));
+            // A cleared shortcut is written as an empty string so a reload keeps it cleared.
+            let label = self.bindings.get(&toggle).cloned().unwrap_or_default();
+            config.insert(toggle.binding_key(), serde_json::json!(label));
+        }
+        profile.set_config_map(&config).map_err(|error| error.to_string())
+    }
+
+    /// The shell a new tab runs; empty = the login shell (`$SHELL`).
+    pub fn program(&self) -> String {
+        let program = self.shell_program.trim();
+        if program.is_empty() {
+            ShellCommand::default_program()
+        } else {
+            program.to_owned()
+        }
+    }
+
+    /// Configured cwd (`process.workingDirectory`) with `~/` expanded; empty = active tab's dir.
+    pub fn directory(&self) -> Option<String> {
+        let path = self.working_directory.trim();
+        if path.is_empty() {
+            return None;
+        }
+        if path != "~" && !path.starts_with("~/") {
+            return Some(path.to_owned());
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let tail = path.trim_start_matches('~').trim_start_matches('/');
+        Some(if tail.is_empty() { home } else { format!("{}/{tail}", home.trim_end_matches('/')) })
+    }
+}
+
+
 impl TermApp {
+    /// See `run`: the spawn/CLI options are passed straight through from the CLI.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         session: Box<dyn Session>,
         lock: Option<LockState>,
         protocol: String,
         spawn: Option<Spawn>,
         session_spawn: Option<SessionSpawn>,
+        shell: Option<ShellSpawn>,
+        lang: Option<Lang>,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        install_system_fallback(&cc.egui_ctx);
         // Theme: `NEOTERM_THEME=<name>` picks `~/.wind/themes/<name>.theme`.
         let theme = match std::env::var("NEOTERM_THEME") {
             Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
@@ -1541,11 +2179,30 @@ impl TermApp {
             }),
             Err(_) => Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}")),
         };
+        let profile = Profile::open(
+            std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
+        );
+        // Re-read the settings so the dialog state and the app agree.
+        // `NEOTERM_SETTINGS=1` opens the dialog at startup too (used for snapshots).
+        let open_settings = std::env::var("NEOTERM_SETTINGS").is_ok()
+            || shell.as_ref().is_some_and(|shell| shell.open_settings);
+        let mut settings = shell.map_or_else(|| Settings::read(&profile), |shell| shell.settings);
+        // `--lang` overrides the profile for this run only (never written back).
+        if let Some(lang) = lang {
+            settings.set_lang(lang);
+        }
+        if let Ok(value) = std::env::var("NEOTERM_SIDEBAR") {
+            settings.sidebar = value != "0";
+        }
         let tabs = vec![Tab::new(session, None, String::new())];
         // Engine + menubar are built once; a broken config is skipped, the GUI keeps running.
         let (statusbar, menubar) = match Registry::bundled() {
             Ok(registry) => {
-                let host = crate::script::Host { protocol: protocol.clone(), ..Default::default() };
+                let host = crate::script::Host {
+                    protocol: protocol.clone(),
+                    lang: settings.lang,
+                    ..Default::default()
+                };
                 match Statusbar::bundled(registry, &host) {
                     Ok(statusbar) => {
                         let menubar = menubar_of(statusbar.engine());
@@ -1562,6 +2219,12 @@ impl TermApp {
                 (None, None)
             }
         };
+        let font = FontId::monospace(settings.font_size);
+        // `NEOTERM_LOCK_IDLE_SECS=N` (snapshots) wins over `application.lockScreenTimeout`.
+        let idle = std::env::var("NEOTERM_LOCK_IDLE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(settings.relock_idle);
         let mut app = Self {
             tabs,
             active: 0,
@@ -1571,12 +2234,9 @@ impl TermApp {
             status_at: Instant::now(),
             notice_at: None,
             last_activity: Instant::now(),
-            // `NEOTERM_LOCK_IDLE_SECS=N`: relock after N idle seconds (0 = off).
-            idle: Duration::from_secs(
-                std::env::var("NEOTERM_LOCK_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
-            ),
+            idle: Duration::from_secs_f32(idle),
             protocol,
-            font: FontId::monospace(14.0),
+            font,
             palette: Palette::from_theme(&theme),
             theme,
             menubar,
@@ -1599,18 +2259,21 @@ impl TermApp {
             find_error: None,
             find_range: None,
             lock,
-            sidebar_open: std::env::var("NEOTERM_SIDEBAR").map(|v| v != "0").unwrap_or(true),
+            sidebar_open: settings.sidebar,
+            lang: settings.lang,
             sidebar_mode: match std::env::var("NEOTERM_SIDEBAR_MODE").unwrap_or_default().as_str() {
                 "explorer" => SidebarMode::Explorer,
                 "remote" => SidebarMode::Remote,
                 "history" => SidebarMode::History,
                 _ => SidebarMode::Sessions,
             },
-            profile: Profile::open(
-                std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
-            ),
+            profile,
             sessions: Vec::new(),
-            explorer_path: std::env::var("HOME").unwrap_or_else(|_| "/".to_owned()),
+            explorer_path: settings
+                .directory()
+                .filter(|path| std::path::Path::new(path).is_dir())
+                .or_else(|| std::env::var("HOME").ok())
+                .unwrap_or_else(|| "/".to_owned()),
             explorer_entries: Vec::new(),
             explorer_error: None,
             explorer_loaded: false,
@@ -1619,12 +2282,17 @@ impl TermApp {
             session_spawn,
             session_form: None,
             pending_password: None,
+            pending_paste: None,
             // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
             zoom: 1.0,
+            settings,
+            settings_open: open_settings,
+            capture: None,
         };
         app.refresh_status();
         app.reload_sessions();
         app.load_history();
+        app.settings_changed(&cc.egui_ctx, true);
         // Window zoom from the profile (`text.zoomFactor`), `NEOTERM_ZOOM` winning for one run.
         let stored = app
             .profile
@@ -1642,6 +2310,63 @@ impl TermApp {
             app.open_new_session_form();
         }
         app
+    }
+
+    /// Apply the cached settings to the running app: font, scrollback, cursor blink, shortcuts.
+    fn settings_changed(&mut self, ctx: &egui::Context, family_changed: bool) {
+        if family_changed {
+            install_fonts(ctx, &self.settings.font_family);
+        }
+        self.font = FontId::monospace(self.settings.font_size);
+        self.idle = Duration::from_secs_f32(self.settings.relock_idle);
+        self.sidebar_open = self.settings.sidebar;
+        for tab in &self.tabs {
+            tab.screen.lock().unwrap().set_history(self.settings.scrollback);
+        }
+        // egui's own text cursor blink; the terminal cursor blinks from `settings.caret_blink`.
+        ctx.style_mut(|style| style.visuals.text_cursor.blink = self.settings.caret_blink);
+    }
+
+    /// Ctrl+`binding` toggles the option bound to it (`keymaps.<option key>` in the profile).
+    fn toggle_shortcuts(&mut self, ctx: &egui::Context) {
+        // A dialog owns the keyboard; the settings dialog captures keys itself.
+        if self.settings_open
+            || self.palette_open
+            || self.find_open
+            || self.session_form.is_some()
+            || self.about_open
+        {
+            return;
+        }
+        for toggle in Toggle::all() {
+            let Some(label) = self.settings.bindings.get(&toggle).cloned() else {
+                continue;
+            };
+            let Some(binding) = parse_binding(&label) else {
+                continue;
+            };
+            let pressed = ctx.input_mut(|i| {
+                i.consume_key(Modifiers { ctrl: binding.ctrl, shift: binding.shift, alt: binding.alt, ..Modifiers::NONE }, binding.key)
+            });
+            if !pressed {
+                continue;
+            }
+            self.flip(ctx, toggle);
+        }
+    }
+
+    /// Flip one option, apply it and persist it; used by the shortcut, the menu and the ☰ button.
+    fn flip(&mut self, ctx: &egui::Context, toggle: Toggle) {
+        let on = !self.settings.get(toggle);
+        self.settings.set(toggle, on);
+        // Sidebar/scrollback/font apply at once; the rest are read where they are used.
+        self.settings_changed(ctx, false);
+        let _ = self.settings.write(&self.profile);
+        self.show_status(&format!(
+            "{}: {}",
+            self.tr(toggle.label_key()),
+            self.tr(if on { L::ToggleOn } else { L::ToggleOff })
+        ));
     }
 
     /// Width and height of one cell, from the monospace font metrics.
@@ -1677,6 +2402,7 @@ impl TermApp {
 
     /// Lock screen: covers the window until the master password is right (back content stays unpainted).
     fn lock_screen(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         let Some(lock) = self.lock.as_mut() else {
             return;
         };
@@ -1688,8 +2414,8 @@ impl TermApp {
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(120.0);
-                    ui.heading(format!("neoterm — profil {}", lock.profile.name));
-                    ui.label("Layar terkunci. Masukkan master password.");
+                    ui.heading(format!("neoterm — {}", lock.profile.name));
+                    ui.label(t(lang, L::Locked));
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut lock.input)
                             .password(true)
@@ -1697,7 +2423,7 @@ impl TermApp {
                     );
                     field.request_focus();
                     ui.add_space(8.0);
-                    let submitted = ui.button("Unlock").clicked()
+                    let submitted = ui.button(t(lang, L::Unlock)).clicked()
                         || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                     if submitted {
                         lock.attempt();
@@ -1773,9 +2499,12 @@ impl eframe::App for TermApp {
         if tab_keys.2 {
             self.cycle_tab(1);
         }
-        // Ctrl+Shift+B: toggle the sidebar (WindTerm-style left panel).
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B)) {
-            self.sidebar_open = !self.sidebar_open;
+        // Ctrl+Shift+B toggles the sidebar when its shortcut still holds the default.
+        if self.settings.bindings.get(&Toggle::Sidebar).map(String::as_str)
+            == Some(DEFAULT_SIDEBAR_BINDING)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B))
+        {
+            self.flip(ctx, Toggle::Sidebar);
         }
         if self.tabs.is_empty() {
             return;
@@ -1812,18 +2541,28 @@ impl eframe::App for TermApp {
             }
         }
 
+        // Settings clipboard/dialog shortcuts: `keymaps.*` from the profile (GUI-editable).
+        self.toggle_shortcuts(ctx);
+
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
         // An open dialog owns the keyboard, not the PTY behind it.
         let dialog_open = self.find_open
             || self.palette_open
             || self.session_form.is_some()
-            || self.about_open;
-        let (input, copy) = if dialog_open {
-            (Vec::new(), false)
+            || self.about_open
+            || self.settings_open
+            || self.pending_paste.is_some();
+        // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
+        let ask = self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN);
+        let (input, copy, confirm) = if dialog_open {
+            (Vec::new(), false, None)
         } else {
-            encode_all(&events, mode, modifiers)
+            encode_all(&events, mode, modifiers, ask)
         };
+        if let Some(text) = confirm {
+            self.pending_paste = Some(text);
+        }
 
         if copy
             && let Some(text) = self.screen().selection_text()
@@ -1852,6 +2591,8 @@ impl eframe::App for TermApp {
         if self.about_open {
             self.about(ctx);
         }
+        self.settings_dialog(ctx);
+        self.paste_dialog(ctx);
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
@@ -1975,16 +2716,21 @@ impl TermApp {
             && (cursor_row as usize) < screen.screen_lines()
             && screen.mode().contains(TermMode::SHOW_CURSOR)
         {
-            let pos = Pos2::new(
-                rect.min.x + cursor_col as f32 * cell_w,
-                rect.min.y + cursor_row as f32 * cell_h,
-            );
-            painter.rect_stroke(
-                Rect::from_min_size(pos, Vec2::new(cell_w, cell_h)),
-                0.0,
-                Stroke::new(1.0, self.palette.cursor),
-                StrokeKind::Inside,
-            );
+            // Blink from the same clock egui uses for its own text cursor.
+            let visible = !self.settings.caret_blink
+                || (ui.input(|i| i.time) * 2.0).fract() < 0.5;
+            if visible {
+                let pos = Pos2::new(
+                    rect.min.x + cursor_col as f32 * cell_w,
+                    rect.min.y + cursor_row as f32 * cell_h,
+                );
+                painter.rect_stroke(
+                    Rect::from_min_size(pos, Vec2::new(cell_w, cell_h)),
+                    0.0,
+                    Stroke::new(1.0, self.palette.cursor),
+                    StrokeKind::Inside,
+                );
+            }
         }
     }
 
@@ -2014,6 +2760,7 @@ impl TermApp {
 
     /// Find bar: Enter = next, Shift+Enter = previous, Esc = close (regex).
     fn find_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         egui::TopBottomPanel::top("find")
             .frame(
                 egui::Frame::NONE
@@ -2023,10 +2770,10 @@ impl TermApp {
             .show(ctx, |ui| {
                 let (changed, next, previous, escape) = ui
                     .horizontal(|ui| {
-                        ui.label("Find:");
+                        ui.label(t(lang, L::FindLabel));
                         let text = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
-                                .hint_text("regex")
+                                .hint_text(t(lang, L::FindHint))
                                 .desired_width(240.0),
                         );
                         if self.find_focus {
@@ -2129,7 +2876,8 @@ impl TermApp {
 
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
-            let lines = (scroll / cell_h).round() as i32;
+            // `window.mouseWheelScrollLines`: wheel notches per cell (`cell_h` stays the divisor).
+            let lines = (scroll / cell_h * self.settings.wheel_lines).round() as i32;
             let lines = if lines == 0 { scroll.signum() as i32 } else { lines };
             if mode.intersects(TermMode::MOUSE_MODE) {
                 let button = if lines > 0 { 64 } else { 65 };
@@ -2186,7 +2934,9 @@ impl TermApp {
         // OSC 8 hyperlink: Ctrl+click opens the browser (ponytail: no plain-URL sniffing).
         let link = self.screen().cell(row, col).hyperlink();
         let mut opened_link = false;
-        if let Some(link) = &link {
+        if let Some(link) = &link
+            && self.settings.ctrl_click_link
+        {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             response.clone().on_hover_text(link.uri());
             if response.clicked() && ui.input(|i| i.modifiers.ctrl) {
@@ -2197,6 +2947,7 @@ impl TermApp {
 
         // Middle click = paste the X11 primary selection (when the program does not use the mouse).
         if !mode.intersects(TermMode::MOUSE_MODE)
+            && self.settings.middle_paste
             && response.clicked_by(egui::PointerButton::Middle)
         {
             let primary = clipboard_read(true);
@@ -2229,7 +2980,9 @@ impl TermApp {
             }
         } else if response.drag_stopped() && let Some(text) = self.screen().selection_text() {
             // Copy on select into the X11 primary selection so other apps can middle-click paste.
-            clipboard_write(&text, true);
+            if self.settings.copy_on_select {
+                clipboard_write(&text, true);
+            }
         } else if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, _) = cell(pos);
@@ -2321,20 +3074,33 @@ impl TermApp {
 
 
 /// PTY bytes for one frame of events + a copy flag for the selection (Shift = local clipboard).
-fn encode_all(events: &[egui::Event], mode: TermMode, modifiers: Modifiers) -> (Vec<u8>, bool) {
+/// Parsed events ready to write; `ask` = the paste awaiting an alt-screen confirmation.
+fn encode_all(
+    events: &[egui::Event],
+    mode: TermMode,
+    modifiers: Modifiers,
+    ask: bool,
+) -> (Vec<u8>, bool, Option<String>) {
     let mut bytes = Vec::new();
     let mut copy = false;
+    let mut confirm = None;
     for event in events {
         match event {
             egui::Event::Copy if !modifiers.shift => bytes.extend_from_slice(b"\x03"),
             egui::Event::Cut if !modifiers.shift => bytes.extend_from_slice(b"\x18"),
             egui::Event::Copy | egui::Event::Cut => copy = true,
-            egui::Event::Paste(text) if modifiers.shift => bytes.extend_from_slice(&paste_bytes(text, mode)),
+            // `terminal.altScreen.pasteDialog`: ask before a pasted block runs in a TUI.
+            egui::Event::Paste(text) if ask && text.contains('\n') => {
+                confirm = Some(text.clone());
+            }
+            egui::Event::Paste(text) if modifiers.shift => {
+                bytes.extend_from_slice(&paste_bytes(text, mode));
+            }
             egui::Event::Paste(_) => bytes.push(0x16),
             event => bytes.extend(encode(event, mode)),
         }
     }
-    (bytes, copy)
+    (bytes, copy, confirm)
 }
 
 /// Paste bytes; a program with bracketed paste gets the `ESC[200~/201~` wrapper.
@@ -2359,6 +3125,25 @@ fn open_link(uri: &str) {
 fn clamp_zoom(factor: f32) -> f32 {
     let stepped = (factor / ZOOM_STEP).round() * ZOOM_STEP;
     stepped.clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+/// Parse a label like `Ctrl+Shift+B`; unknown keys or no modifier mean "no shortcut".
+fn parse_binding(label: &str) -> Option<Binding> {
+    let mut binding =
+        Binding { key: DEFAULT_BINDING_KEY, ctrl: false, shift: false, alt: false };
+    let mut has_key = false;
+    for part in label.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => binding.ctrl = true,
+            "shift" => binding.shift = true,
+            "alt" => binding.alt = true,
+            other => {
+                binding.key = Key::from_name(other)?;
+                has_key = true;
+            }
+        }
+    }
+    (has_key && (binding.ctrl || binding.shift || binding.alt)).then_some(binding)
 }
 
 /// Scrollback offset from the y position: track top = oldest line, bottom = newest (offset 0).
@@ -2605,14 +3390,16 @@ mod tests {
 
     #[test]
     fn ctrl_c_interrupts_and_ctrl_shift_c_copies() {
-        let (bytes, copy) = encode_all(&[egui::Event::Copy], TermMode::NONE, Modifiers::CTRL);
+        let (bytes, copy, _) =
+            encode_all(&[egui::Event::Copy], TermMode::NONE, Modifiers::CTRL, false);
         assert_eq!(bytes, b"\x03");
         assert!(!copy);
 
-        let (bytes, copy) = encode_all(
+        let (bytes, copy, _) = encode_all(
             &[egui::Event::Copy],
             TermMode::NONE,
             Modifiers::CTRL | Modifiers::SHIFT,
+            false,
         );
         assert!(bytes.is_empty());
         assert!(copy);
@@ -2620,19 +3407,56 @@ mod tests {
 
     #[test]
     fn ctrl_v_is_literal_and_shift_v_pastes() {
-        let (bytes, _) = encode_all(
+        let (bytes, _, _) = encode_all(
             &[egui::Event::Paste("x".into())],
             TermMode::NONE,
             Modifiers::CTRL,
+            false,
         );
         assert_eq!(bytes, b"\x16");
 
-        let (bytes, _) = encode_all(
+        let (bytes, _, _) = encode_all(
             &[egui::Event::Paste("x".into())],
             TermMode::BRACKETED_PASTE,
             Modifiers::CTRL | Modifiers::SHIFT,
+            false,
         );
         assert_eq!(bytes, b"\x1b[200~x\x1b[201~");
+    }
+
+    #[test]
+    fn alt_screen_multiline_paste_is_held_for_confirmation() {
+        // `ask` on: the bytes are withheld and the text comes back for the dialog.
+        let (bytes, _, confirm) = encode_all(
+            &[egui::Event::Paste("a\nb".into())],
+            TermMode::NONE,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            true,
+        );
+        assert!(bytes.is_empty());
+        assert_eq!(confirm.as_deref(), Some("a\nb"));
+
+        // A single line is pasted straight through.
+        let (bytes, _, confirm) = encode_all(
+            &[egui::Event::Paste("a".into())],
+            TermMode::NONE,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            true,
+        );
+        assert_eq!(bytes, b"a");
+        assert_eq!(confirm, None);
+    }
+
+    #[test]
+    fn bindings_roundtrip_through_their_label() {
+        for (_, label) in DEFAULT_BINDINGS {
+            let binding = parse_binding(label).expect(label);
+            assert_eq!(&binding.label(), label, "label tidak bolak-balik");
+        }
+        // A bare key or a key without a modifier is not a shortcut.
+        assert!(parse_binding("B").is_none());
+        assert!(parse_binding("Ctrl+Nope").is_none());
+        assert!(parse_binding("Ctrl+Shift+B").is_some());
     }
 
     #[test]
@@ -2664,22 +3488,50 @@ fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
-/// CJK fallback font from fontconfig so non-Latin characters are not tofu.
-fn install_system_fallback(ctx: &egui::Context) {
-    let Some(path) = cjk_font_path() else {
-        return;
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
-    };
+/// User monospace font (`text.fontFamily1`) + a CJK fallback; both optional.
+fn install_fonts(ctx: &egui::Context, family: &str) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("system-cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-    for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
-        fonts.families.entry(family).or_default().push("system-cjk".to_owned());
+    // The chosen family goes first so it is used, CJK only fills the gaps it cannot cover.
+    let extra = [("user-mono", mono_font_path(family), true), ("system-cjk", cjk_font_path(), false)];
+    let mut changed = false;
+    for (name, path, primary) in extra {
+        let Some(path) = path else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        fonts
+            .font_data
+            .insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
+            let list = fonts.families.entry(family).or_default();
+            if primary {
+                list.insert(0, name.to_owned());
+            } else {
+                list.push(name.to_owned());
+            }
+        }
+        changed = true;
     }
-    ctx.set_fonts(fonts);
+    if changed {
+        ctx.set_fonts(fonts);
+    }
+}
+
+/// Fontconfig's file for `name`, only when it is monospace (`spacing` 100).
+fn mono_font_path(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}\t%{spacing}", name])
+        .output()
+        .ok()?;
+    let listed = String::from_utf8(output.stdout).ok()?;
+    let (path, spacing) = listed.split_once('\t')?;
+    (spacing.trim() == "100" && !path.is_empty()).then(|| path.to_owned())
 }
 
 /// `fc-match` can lack CJK glyphs, so use `fc-list :lang=zh` (coverage-filtered).
@@ -2695,4 +3547,52 @@ fn cjk_font_path() -> Option<String> {
         .find(|path| path.contains("NotoSansCJK-Regular"))
         .or_else(|| paths.first())
         .map(|path| (*path).to_owned())
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    /// Profile in a temp dir; never touches the real `$HOME` profile.
+    fn profile() -> Profile {
+        let root = std::env::temp_dir().join(format!("neoterm-ui-{}", crate::session::store::uuid()));
+        Profile { name: "default".to_owned(), root }
+    }
+
+    #[test]
+    fn settings_roundtrip_and_keep_the_master_password() {
+        let profile = profile();
+        profile.set_master_password("hunter2").unwrap();
+
+        let mut settings = Settings::read(&profile);
+        assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
+        assert!(settings.caret_blink, "default nyala");
+        assert_eq!(settings.bindings[&Toggle::Sidebar], DEFAULT_SIDEBAR_BINDING);
+
+        settings.font_size = 18.0;
+        settings.scrollback = 50_000;
+        settings.wheel_lines = 5.0;
+        settings.copy_on_select = false;
+        settings.shell_program = "/bin/zsh".to_owned();
+        settings.working_directory = "~/kerja".to_owned();
+        settings.bindings.remove(&Toggle::CaretBlink);
+        settings.set_lang(Lang::Id);
+        settings.write(&profile).unwrap();
+
+        let read = Settings::read(&profile);
+        assert!(profile.verify_master_password("hunter2"), "kunci master password jangan hilang");
+        // The chosen language survives a reload as `application.language`.
+        assert_eq!(profile.config_value("application.language").unwrap(), "id");
+        assert_eq!(read.lang, Lang::Id);
+        // A cleared shortcut is written as an empty string, so it stays cleared after a reload.
+        assert_eq!(profile.config_value("keymaps.text.caretBlink").unwrap(), "");
+        assert!(!read.bindings.contains_key(&Toggle::CaretBlink));
+        assert_eq!(read.font_size, 18.0);
+        assert_eq!(read.scrollback, 50_000);
+        assert_eq!(read.wheel_lines, 5.0);
+        assert!(!read.copy_on_select);
+        assert_eq!(read.program(), "/bin/zsh");
+        assert!(read.directory().unwrap().ends_with("/kerja"));
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
 }

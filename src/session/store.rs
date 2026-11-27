@@ -132,6 +132,16 @@ impl Profile {
             .remove(key)
     }
 
+    /// The whole `user.config` (GUI Settings dialog reads/writes several keys at once).
+    pub fn config_map(&self) -> BTreeMap<String, serde_json::Value> {
+        read_json(&self.config_path()).unwrap_or_default()
+    }
+
+    /// Replace `user.config`; pass the map from `config_map` so the master-password keys survive.
+    pub fn set_config_map(&self, config: &BTreeMap<String, serde_json::Value>) -> Result<(), BoxError> {
+        write_json(&self.config_path(), config)
+    }
+
     /// Persist one `user.config` value; the master-password keys in there are preserved.
     pub fn set_config_value(&self, key: &str, value: serde_json::Value) -> Result<(), BoxError> {
         let mut config: BTreeMap<String, serde_json::Value> =

@@ -1,6 +1,7 @@
 //! NeoTerm as a library; `main.rs` is just the CLI and integration tests use this module.
 
 pub mod data;
+pub mod lang;
 pub mod menu;
 pub mod pty;
 pub mod script;

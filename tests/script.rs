@@ -61,3 +61,34 @@ fn cli_statusbar_renders_buttons_from_a_config() {
     assert!(output.status.success(), "{:?}", output.status);
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "a | Local");
 }
+
+/// `--lang id` switches `qsTr` in the bundled statusbar; elsewhere the strings stay English.
+#[test]
+fn cli_language_switches_the_statusbar_text() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+        .args(["--statusbar", "--lang", "id", "--protocol", "SSH"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "24x80 | Lokal | SSH | Terhubung"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+        .args(["--statusbar", "--lang", "en", "--protocol", "SSH"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "24x80 | Local | SSH | Connected"
+    );
+
+    // A full locale string counts as Indonesian too, not just the bare `id` code.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+        .args(["--statusbar", "--lang", "id_ID.UTF-8", "--json"])
+        .output()
+        .unwrap();
+    let buttons = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    assert!(buttons.contains("terhubung"), "out:\n{buttons}");
+}

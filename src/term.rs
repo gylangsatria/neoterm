@@ -183,6 +183,11 @@ impl Screen {
         self.term.scroll_display(alacritty_terminal::grid::Scroll::Delta(lines));
     }
 
+    /// Change the scrollback cap (`window.scrollbackLimit`); lines beyond it are dropped.
+    pub fn set_history(&mut self, history: usize) {
+        self.term.grid_mut().update_history(history);
+    }
+
     /// Line at the top of the viewport, counted from the bottom (0 = bottom).
     pub fn display_offset(&self) -> usize {
         self.term.grid().display_offset()

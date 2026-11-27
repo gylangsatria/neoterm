@@ -6,7 +6,7 @@
   { "type": "button",
     "init": "(b) => { b.text = qsTr('%1x%2').arg(window.rows).arg(window.columns); }" },
   { "type": "button",
-    "init": "(b) => { b.text = view.keyMode === King.LocalMode ? 'Local' : 'Remote'; }" },
+    "init": "(b) => { b.text = view.keyMode === King.LocalMode ? qsTr('Local') : qsTr('Remote'); }" },
   { "type": "button",
     "init": "(b) => { b.text = view.protocolName; b.toolTip = qsTr('Session protocol'); }" },
   { "type": "button",

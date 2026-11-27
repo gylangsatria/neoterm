@@ -24,6 +24,8 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Tabs & statusbar | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
+| Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
+| UI language | English + Bahasa Indonesia (`application.language`); picked in Tools → Settings, default from `LC_ALL`/`LC_MESSAGES`/`LANG`, `--lang id` / `NEOTERM_LANG=id` for one run, and `qsTr` in `data/statusbar.json` follows it |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
 Not there yet: split panes, docked panes, command palette, triggers/applets, ZMODEM,
@@ -35,9 +37,10 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 73 tests, no framework
+cargo test                          # 110 tests, no framework
 
-./target/release/neoterm            # usage
+./target/release/neoterm            # no arguments = open the GUI window (login shell)
+./target/release/neoterm --settings # open the window with the Settings dialog
 ./target/release/neoterm --version                      # 0.1.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
@@ -102,11 +105,36 @@ Window zoom is View → Zoom (Zoom In / Zoom Out / Reset Zoom) or `Ctrl`+`+` /
 `Ctrl`+`-` / `Ctrl`+`0`; the factor is saved as `text.zoomFactor` in the profile,
 and `NEOTERM_ZOOM=1.5` overrides it for one run.
 
+Everything else lives in Tools → Settings (or `neoterm --settings`), which writes
+the WindTerm option names straight into `user.config`:
+
+| Setting | `user.config` key |
+|---|---|
+| Font size / family | `text.fontSize`, `text.fontFamily1` (resolved with `fc-match`, monospace only) |
+| Scrollback lines | `window.scrollbackLimit` (applied to every open tab at once) |
+| Wheel scroll lines | `window.mouseWheelScrollLines` |
+| Idle relock | `application.lockScreenTimeout` (0 = off) |
+| Shell program / cwd | `shell.target`, `process.workingDirectory` (new tabs; `~` is expanded) |
+| Behaviour toggles + shortcuts | `text.caretBlink`, `text.autoCopySelection`, `terminal.mouseTracking.middleClick`, `terminal.hotSpot`, `terminal.altScreen.pasteDialog`, `application.showSidebar` and `keymaps.<key>` |
+| Language | `application.language` (`en`, `id`; also accepts `id_ID.UTF-8`, `in`) |
+
+The shortcut column is rebindable: `Set` then press the combo (any of Ctrl/Alt/Shift
+plus a key), `Clear` writes an empty value so the binding stays off. Defaults are
+`Ctrl+Shift+U/Y/J/K/L` plus the sidebar on `Ctrl+Shift+B`. `Save` persists to the
+profile, `Cancel` restores what was open before the dialog.
+
+The language picker (`Bahasa` in the dialog) switches the GUI immediately and is
+saved as `application.language`; without that key the process locale decides
+(`LC_ALL`/`LC_MESSAGES`/`LANG`, e.g. `id_ID.UTF-8`). `neoterm --window --lang id`
+and `NEOTERM_LANG=id` override it for one run only. Adding a language means one
+column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `src/data.rs` | JSONC loader + action/option/script-api registry (bundled via `include_str!`) |
+| `src/lang.rs` | UI languages (`Lang`) + the `EN_ID` string table behind `t`/`pairs` |
 | `src/term.rs` | `Screen` wrapper: feed, resize, scroll, mode, selection, cursor |
 | `src/pty.rs` | local PTY session + reader thread |
 | `src/ssh.rs` | SSH session (russh): auth, PTY, jump hosts, host keys |

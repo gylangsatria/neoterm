@@ -1,6 +1,7 @@
 #![allow(dead_code)] // ponytail: part of this API serves tests + the GUI renderer, not the CLI
 
 use neoterm::data;
+use neoterm::lang;
 use neoterm::pty;
 use neoterm::script;
 use neoterm::session::Session;
@@ -42,7 +43,7 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Some("--replay") => replay(&args[1..]),
         Some("--record") => record(&args[1..]),
-        Some("--window") => window(&args[1..], args.iter().any(|a| a == "--lock")),
+        Some("--window") => window(&args[1..], args.iter().any(|a| a == "--lock"), false),
         Some("--ssh") => ssh(&args[1..], args.iter().any(|a| a == "--lock")),
         Some("--profile") => profile_(&args[1..]),
         Some("--script") => script_(&args[1..]),
@@ -51,11 +52,29 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Some("--telnet") => telnet_(&args[1..]),
         Some("--theme") => theme_(&args[1..]),
         Some("--menu") => menu_(&args[1..]),
+        Some("--settings") => window(&args[1..], false, true),
         _ => {
+            // Installed from a package the desktop entry runs `neoterm` with no arguments:
+            // open the window straight away when there is a display to draw on.
+            if args.is_empty() && has_display() {
+                return window(&[], false, false);
+            }
             usage();
             Ok(ExitCode::from(2))
         }
     }
+}
+
+/// `--lang <code>` anywhere in argv (used by `--ssh`, which parses its own args).
+fn lang_override(args: &[String]) -> Option<lang::Lang> {
+    let index = args.iter().position(|arg| arg == "--lang")?;
+    args.get(index + 1).map(|code| lang::Lang::from_id(code))
+}
+
+/// True when a graphical session can be opened (X11 or Wayland).
+fn has_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
 fn usage() {
@@ -74,6 +93,9 @@ fn usage() {
          neoterm --sftp [user@]host[:port] [--ls PATH | --get REMOTE LOCAL | --put LOCAL REMOTE]\n  \
          neoterm --statusbar [--file CONFIG] [--cols N] [--rows N] [--json]\n  \
          neoterm --theme [NAME] [--list] | --menu [ACTION] [--file CONFIG]\n  \
+         neoterm --settings (buka jendela + dialog Settings)\n  \
+         neoterm (tanpa argumen: buka jendela shell)\n  \
+         add --lang en|id to --window/--ssh/--settings for one run\n  \
          add --lock to --window/--ssh for the lock screen (master password)"
     );
 }
@@ -86,6 +108,8 @@ struct Options {
     timeout: Duration,
     /// Accepted here so it does not land in `rest` (as a "program") for `--window --lock`.
     lock: bool,
+    /// Language for this run only (`--lang en|id`); the profile key wins on the next start.
+    lang: Option<lang::Lang>,
     rest: Vec<String>,
 }
 
@@ -98,6 +122,7 @@ impl Default for Options {
             input: None,
             timeout: Duration::from_millis(3_000),
             lock: false,
+            lang: None,
             rest: Vec::new(),
         }
     }
@@ -127,6 +152,7 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn std::error::Error>> {
             }
             "--input" => opts.input = Some(take(args, &mut i, "--input")?.into()),
             "--lock" => opts.lock = true,
+            "--lang" => opts.lang = Some(lang::Lang::from_id(&take(args, &mut i, "--lang")?)),
             other => opts.rest.push(other.to_owned()),
         }
         i += 1;
@@ -161,34 +187,49 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Open the GUI window; without a command it uses the login shell ($SHELL).
-fn window(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn window(
+    args: &[String],
+    lock: bool,
+    settings_dialog: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = parse(args)?;
     let mut rest = opts.rest;
     // A directory argument (file-manager "Open in Terminal", `neoterm /path`) becomes the shell cwd.
-    let start_dir = rest
+    let dir_arg = rest
         .first()
         .filter(|arg| std::path::Path::new(arg).is_dir())
         .cloned();
-    if start_dir.is_some() {
+    if dir_arg.is_some() {
         rest.remove(0);
     }
-    let program = if rest.is_empty() {
-        std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
-    } else {
-        rest.remove(0)
-    };
-    let session =
-        pty::LocalSession::spawn(&program, &rest, opts.columns, opts.rows, start_dir.clone())?;
-    // Ctrl+Shift+T: a new shell with the same program, preferring the active tab's cwd.
-    let (spawn_program, spawn_args) = (program.clone(), rest.clone());
+    // Settings come from `user.config`; a command on the CLI still wins over them.
+    let settings = ui::Settings::read(&Profile::open(profile_name()));
+    let (program, extra) =
+        if rest.is_empty() { (settings.program(), Vec::new()) } else { (rest.remove(0), rest) };
+    let cli = !extra.is_empty() || program != settings.program();
     let (columns, rows) = (opts.columns, opts.rows);
-    let fallback = start_dir.clone();
-    let spawn: ui::Spawn = Box::new(move |cwd| {
-        pty::LocalSession::spawn(&spawn_program, &spawn_args, columns, rows, cwd.or(fallback.clone()))
+    // `process.workingDirectory` only applies when no command/dir was given on the CLI.
+    let start_dir = dir_arg.or_else(|| (!cli).then(|| settings.directory()).flatten());
+    let session = pty::LocalSession::spawn(&program, &extra, columns, rows, start_dir)?;
+    // Ctrl+Shift+T: the CLI command when there is one, else the profile's shell + directory.
+    let profile = settings.clone();
+    let spawn: ui::Spawn = Box::new(move |cwd: Option<String>| {
+        let (program, args) =
+            if cli { (program.clone(), extra.clone()) } else { (profile.program(), Vec::new()) };
+        let cwd = cwd.or_else(|| (!cli).then(|| profile.directory()).flatten());
+        pty::LocalSession::spawn(&program, &args, columns, rows, cwd)
             .map(|session| Box::new(session) as Box<dyn Session>)
             .map_err(|error| error.to_string())
     });
-    ui::run(Box::new(session), lock_screen(lock), "Shell", Some(spawn), Some(session_spawn(false)))?;
+    ui::run(
+        Box::new(session),
+        lock_screen(lock),
+        "Shell",
+        Some(spawn),
+        Some(session_spawn(false)),
+        Some(ui::ShellSpawn { settings, columns, rows, open_settings: settings_dialog }),
+        opts.lang,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -314,6 +355,7 @@ fn statusbar_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--rows" => host.rows = take(args, &mut i, "--rows")?.parse()?,
             "--mode" => host.key_mode = take(args, &mut i, "--mode")?,
             "--protocol" => host.protocol = take(args, &mut i, "--protocol")?,
+            "--lang" => host.lang = lang::Lang::from_id(&take(args, &mut i, "--lang")?),
             "--json" => json = true,
             other => return Err(format!("opsi --statusbar tidak dikenal: {other}").into()),
         }
@@ -442,6 +484,8 @@ fn sftp_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// `--ssh host[:port][@user]`; `--dump` runs once to stdout, no GUI.
 fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = SshOptions::parse(args)?;
+    // GUI-only option; `--lang` is re-read from argv so it never reaches the endpoint.
+    let lang = lang_override(args);
     let target = parse_endpoint(&opts.target, &opts)?;
     let jumps: Vec<ssh::Endpoint> = opts
         .jumps
@@ -468,6 +512,8 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
             "SSH",
             None,
             Some(session_spawn(opts.accept_any_key)),
+            None,
+            lang,
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -616,6 +662,9 @@ impl SshOptions {
                 "--accept-any-key" => opts.accept_any_key = true,
                 // Re-read from argv in `run()`; here it just must not count as the target.
                 "--lock" => {}
+                "--lang" => {
+                    take(args, &mut i, "--lang")?;
+                }
                 other => opts.target = other.to_owned(),
             }
             i += 1;
@@ -645,6 +694,8 @@ fn telnet_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
             "Telnet",
             None,
             Some(session_spawn(false)),
+            None,
+            opts.lang,
         )?;
         return Ok(ExitCode::SUCCESS);
     }

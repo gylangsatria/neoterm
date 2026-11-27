@@ -1,8 +1,11 @@
 //! M4: QuickJS engine + object graph named after `out/script_api.json`.
 
+use std::collections::BTreeMap;
+
 use rquickjs::{Context, Coerced, Ctx, Runtime};
 
 use crate::data::{ActionKind, Registry};
+use crate::lang::Lang;
 
 /// Host data exposed to JS; a snapshot taken when the engine is built.
 #[derive(Clone)]
@@ -20,6 +23,8 @@ pub struct Host {
     /// `view.protocolName` (`Shell`, `SSH`).
     pub protocol: String,
     pub is_connected: bool,
+    /// UI language for `qsTr` in the script assets (`data/statusbar.json`).
+    pub lang: Lang,
 }
 
 /// Default is a local 80x24 shell; CLI/GUI override it with real values.
@@ -37,6 +42,7 @@ impl Default for Host {
             key_mode: "Local".to_owned(),
             protocol: "Shell".to_owned(),
             is_connected: true,
+            lang: Lang::En,
         }
     }
 }
@@ -62,7 +68,7 @@ pub struct Engine {
 /// Polyfills `qsTr`/`String.prototype.arg`, the `King` enum and anti-throw stubs.
 const PRELUDE: &str = r#"
 String.prototype.arg = function (...args) { let s = String(this); for (const a of args) s = s.replace(/%\d+/, () => a); return s; };
-function qsTr(text) { return String(text); }
+function qsTr(text) { const s = String(text); return __lang[s] || s; }
 function __stub() { return new Proxy(function () {}, { get: () => __stub(), apply: () => [] }); }
 function __stringify(v) { return v === undefined || v === null ? '' : (typeof v === 'string' ? v : JSON.stringify(v)); }
 const King = { LocalMode: 'Local', RemoteMode: 'Remote', TriggerType: {} };
@@ -135,9 +141,13 @@ impl Engine {
             "isConnected": host.is_connected,
         }))
         .map_err(|e| e.to_string())?;
+        // `__lang` backs `qsTr` in the data assets (`data/statusbar.json`); English maps to
+        // itself so switching back from a translation restores the original text.
+        let lang_map: BTreeMap<&str, &str> = crate::lang::pairs(host.lang).collect();
+        let lang_json = serde_json::to_string(&lang_map).map_err(|e| e.to_string())?;
         let roots: Vec<String> = self.registry.script_roots();
         let prelude = format!(
-            "{PRELUDE}\nconst __host_json = {host_json:?};\n{}",
+            "{PRELUDE}\nconst __host_json = {host_json:?};\nvar __lang = {lang_json};\n{}",
             roots
                 .iter()
                 .map(|root| format!(

@@ -23,6 +23,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
 | Tabs & statusbar | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
+| Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
 Not there yet: split panes, docked panes, command palette, triggers/applets, ZMODEM,
@@ -96,6 +97,10 @@ throw. Keymap `keys` are matched with QuickJS `RegExp` (no extra regex crate).
 `NEOTERM_SNAPSHOT=out.ppm neoterm --window` writes one PPM frame and exits
 (`NEOTERM_SNAPSHOT_FRAME=N` picks the frame), so the renderer can be checked
 without a host screenshot tool.
+
+Window zoom is View → Zoom (Zoom In / Zoom Out / Reset Zoom) or `Ctrl`+`+` /
+`Ctrl`+`-` / `Ctrl`+`0`; the factor is saved as `text.zoomFactor` in the profile,
+and `NEOTERM_ZOOM=1.5` overrides it for one run.
 
 ## Layout
 

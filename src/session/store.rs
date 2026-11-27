@@ -125,6 +125,21 @@ impl Profile {
         read_json(&self.sessions_path())
     }
 
+    /// Read one `user.config` value (e.g. `text.zoomFactor`).
+    pub fn config_value(&self, key: &str) -> Option<serde_json::Value> {
+        read_json::<BTreeMap<String, serde_json::Value>>(&self.config_path())
+            .unwrap_or_default()
+            .remove(key)
+    }
+
+    /// Persist one `user.config` value; the master-password keys in there are preserved.
+    pub fn set_config_value(&self, key: &str, value: serde_json::Value) -> Result<(), BoxError> {
+        let mut config: BTreeMap<String, serde_json::Value> =
+            read_json(&self.config_path()).unwrap_or_default();
+        config.insert(key.to_owned(), value);
+        write_json(&self.config_path(), &config)
+    }
+
     /// Whether this profile has a master password set.
     pub fn has_master_password(&self) -> bool {
         let config: BTreeMap<String, serde_json::Value> =
@@ -326,6 +341,19 @@ mod tests {
         assert!(!raw.contains("hunter2"), "password polos tidak boleh tertulis: {raw}");
         assert!(profile.verify_master_password("hunter2"));
         assert!(!profile.verify_master_password("salah"));
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn config_values_roundtrip_without_clobbering_the_master_password() {
+        let profile = profile("default");
+        profile.set_master_password("hunter2").unwrap();
+        profile.set_config_value("text.zoomFactor", serde_json::json!(1.5)).unwrap();
+        assert_eq!(profile.config_value("text.zoomFactor"), Some(serde_json::json!(1.5)));
+        assert_eq!(profile.config_value("text.tidakAda"), None);
+        // The master password keys survive a config write.
+        assert!(profile.has_master_password());
+        assert!(profile.verify_master_password("hunter2"));
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 

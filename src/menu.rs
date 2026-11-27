@@ -128,6 +128,9 @@ const LABEL_OVERRIDES: &[(&str, &str)] = &[
     ("Editor.Copy", "Copy"),
     ("Editor.Paste", "Paste"),
     ("Window.FullScreen", "Full Screen"),
+    ("Text.ZoomIn", "Zoom In"),
+    ("Text.ZoomOut", "Zoom Out"),
+    ("Text.ResetZoom", "Reset Zoom"),
 ];
 
 /// Action label from the dossier `text`, without Qt's `&` accelerator marker.
@@ -198,6 +201,31 @@ mod tests {
     }
 
     #[test]
+    fn builtin_labels_clean_the_accelerator_marker() {
+        assert_eq!(clean("&About WindTerm 2.7.0..."), "About WindTerm 2.7.0...");
+    }
+
+    /// `View -> Zoom` uses the dossier zoom actions with our own labels.
+    #[test]
+    fn view_menu_exposes_zoom_actions() {
+        let bar = menubar();
+        let view = &bar.menus()[2].entries;
+        let zoom = view.iter().find_map(|item| match item {
+            Item::Sub(menu) if menu.label == "Zoom" => Some(&menu.entries),
+            _ => None,
+        });
+        let ids: Vec<&str> = zoom
+            .expect("View harus punya submenu Zoom")
+            .iter()
+            .filter_map(|item| match item {
+                Item::Action { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["Text.ZoomIn", "Text.ZoomOut", "Text.ResetZoom"]);
+    }
+
+    #[test]
     fn actions_run_through_the_engine() {
         let registry = Registry::bundled().unwrap();
         let (engine, _) = engine_with_menubar(registry, &Host::default()).unwrap();
@@ -215,7 +243,6 @@ mod tests {
         assert_eq!(bar.menus()[0].label, "Help");
         assert_eq!(bar.menus()[0].entries.len(), 3);
         assert_eq!(bar.menus()[0].entries[1], Item::Separator);
-        assert_eq!(clean("&About WindTerm 2.7.0..."), "About WindTerm 2.7.0...");
     }
 }
 

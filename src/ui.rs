@@ -160,6 +160,8 @@ enum MenuCommand {
     FullScreen(bool),
     Theme(String),
     Palette,
+    /// Whole-window zoom; `Zoom(1.0)` resets it.
+    Zoom(f32),
     ToggleSidebar,
     About,
     Quit,
@@ -191,6 +193,11 @@ const SCROLLBAR_WIDTH: f32 = 8.0;
 
 /// How long an error stays before the JS statusbar recomputes over it.
 const ERROR_LINGER: Duration = Duration::from_secs(8);
+
+/// Whole-window zoom bounds + per-step factor (also the `text.zoomFactor` range).
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 3.0;
+const ZOOM_STEP: f32 = 0.1;
 
 /// Project homepage; shown in Help -> About and used by the appdata file.
 const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
@@ -303,6 +310,8 @@ struct TermApp {
     /// `view.protocolName` for the script engine (`Shell` / `SSH`).
     protocol: String,
     font: FontId,
+    /// Whole-window zoom (`text.zoomFactor`); 1.0 = 100%.
+    zoom: f32,
     palette: Palette,
     /// Active theme (M7): name + colors, switchable from the menu/shortcuts.
     theme: Theme,
@@ -570,6 +579,9 @@ impl TermApp {
             "Window.TogglePaneFiler" | "Window.ShowPaneFiler" | "Dock.TogglePaneFiler" => {
                 Some(MenuCommand::ToggleSidebar)
             }
+            "Text.ZoomIn" => Some(MenuCommand::Zoom(self.zoom + ZOOM_STEP)),
+            "Text.ZoomOut" => Some(MenuCommand::Zoom(self.zoom - ZOOM_STEP)),
+            "Text.ResetZoom" => Some(MenuCommand::Zoom(1.0)),
             _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
                 Some(MenuCommand::FullScreen(self.fullscreen))
             }
@@ -616,6 +628,7 @@ impl TermApp {
                 self.palette_open = true;
                 self.palette_query.clear();
             }
+            MenuCommand::Zoom(factor) => self.set_zoom(ctx, factor),
             MenuCommand::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             MenuCommand::SelectAll => {
                 let (rows, columns) = {
@@ -984,6 +997,15 @@ impl TermApp {
             }
             Err(error) => self.show_status(&format!("{}: {error}", session.label)),
         }
+    }
+
+    /// Apply + persist the whole-window zoom (`text.zoomFactor`).
+    fn set_zoom(&mut self, ctx: &egui::Context, factor: f32) {
+        self.zoom = clamp_zoom(factor);
+        ctx.set_zoom_factor(self.zoom);
+        // One decimal only, so the JSON stays readable (f32 -> f64 would print 1.399999976158142).
+        let stored: f64 = format!("{:.1}", self.zoom).parse().unwrap_or(1.0);
+        let _ = self.profile.set_config_value("text.zoomFactor", serde_json::json!(stored));
     }
 
     /// Put a message on the status line; an error lingers (see `ERROR_LINGER`).
@@ -1597,10 +1619,24 @@ impl TermApp {
             session_spawn,
             session_form: None,
             pending_password: None,
+            // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
+            zoom: 1.0,
         };
         app.refresh_status();
         app.reload_sessions();
         app.load_history();
+        // Window zoom from the profile (`text.zoomFactor`), `NEOTERM_ZOOM` winning for one run.
+        let stored = app
+            .profile
+            .config_value("text.zoomFactor")
+            .and_then(|value| value.as_f64())
+            .map(|value| value as f32)
+            .unwrap_or(1.0);
+        let initial = std::env::var("NEOTERM_ZOOM")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(stored);
+        app.set_zoom(&cc.egui_ctx, initial);
         // `NEOTERM_SESSION_FORM=1`: open the New Session dialog at startup (used for snapshots).
         if std::env::var("NEOTERM_SESSION_FORM").is_ok() {
             app.open_new_session_form();
@@ -1682,6 +1718,9 @@ impl eframe::App for TermApp {
 
         self.snapshot(ctx);
 
+        // Our zoom is authoritative: egui's own Ctrl +/- handling would fight the saved value.
+        ctx.set_zoom_factor(self.zoom);
+
         // Idle auto-lock: relock (terminal hidden) after N seconds without activity.
         if self.idle > Duration::ZERO
             && self.lock.as_ref().is_some_and(|lock| lock.unlocked)
@@ -1701,6 +1740,22 @@ impl eframe::App for TermApp {
             return;
         }
 
+        // Ctrl +/-/0: whole-window zoom, the same actions as View -> Zoom.
+        let zoom_keys = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::CTRL, Key::Plus),
+                i.consume_key(Modifiers::CTRL, Key::Equals),
+                i.consume_key(Modifiers::CTRL, Key::Minus),
+                i.consume_key(Modifiers::CTRL, Key::Num0),
+            )
+        });
+        if zoom_keys.0 || zoom_keys.1 {
+            self.set_zoom(ctx, self.zoom + ZOOM_STEP);
+        } else if zoom_keys.2 {
+            self.set_zoom(ctx, self.zoom - ZOOM_STEP);
+        } else if zoom_keys.3 {
+            self.set_zoom(ctx, 1.0);
+        }
         // Ctrl+Shift+T/W/Tab: new/close/next tab (egui-winit does not translate these).
         let tab_keys = ctx.input_mut(|i| {
             (
@@ -2300,6 +2355,12 @@ fn open_link(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
 }
 
+/// Clamp a zoom factor into `ZOOM_MIN..=ZOOM_MAX`, rounded to the step.
+fn clamp_zoom(factor: f32) -> f32 {
+    let stepped = (factor / ZOOM_STEP).round() * ZOOM_STEP;
+    stepped.clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
 /// Scrollback offset from the y position: track top = oldest line, bottom = newest (offset 0).
 fn offset_from_y(y: f32, track: Rect, history: usize) -> usize {
     let frac = ((y - track.min.y) / track.height()).clamp(0.0, 1.0);
@@ -2427,6 +2488,16 @@ mod tests {
     }
 
     /// The toolbar `+`, the sidebar `+ New` and the menu all start from this same form.
+    #[test]
+    fn zoom_is_clamped_and_stepped() {
+        assert_eq!(clamp_zoom(1.0), 1.0);
+        assert_eq!(clamp_zoom(1.0 + ZOOM_STEP), 1.1);
+        // Out of range is clamped, and a mid-step value snaps to the nearest step.
+        assert_eq!(clamp_zoom(0.0), ZOOM_MIN);
+        assert_eq!(clamp_zoom(99.0), ZOOM_MAX);
+        assert_eq!(clamp_zoom(1.24), 1.2);
+    }
+
     #[test]
     fn new_session_form_starts_on_ssh_with_port_22() {
         let form = SessionForm::new_ssh();

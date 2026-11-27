@@ -2,13 +2,13 @@
 
 use neoterm::data;
 use neoterm::lang;
+use neoterm::menu;
 use neoterm::pty;
 use neoterm::script;
 use neoterm::session::Session;
-use neoterm::session::store::{Profile, StoredSession};
+use neoterm::session::store::{Profile, StoredPassword, StoredSession};
 use neoterm::sftp;
 use neoterm::ssh;
-use neoterm::menu;
 use neoterm::statusbar;
 use neoterm::telnet;
 use neoterm::term;
@@ -38,7 +38,11 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Some("--dump") => {
             let registry = data::Registry::bundled()?;
-            println!("{} actions / {} options", registry.actions.len(), registry.options.len());
+            println!(
+                "{} actions / {} options",
+                registry.actions.len(),
+                registry.options.len()
+            );
             Ok(ExitCode::SUCCESS)
         }
         Some("--replay") => replay(&args[1..]),
@@ -95,6 +99,8 @@ fn usage() {
          neoterm --theme [NAME] [--list] | --menu [ACTION] [--file CONFIG]\n  \
          neoterm --settings (buka jendela + dialog Settings)\n  \
          neoterm (tanpa argumen: buka jendela shell)\n  \
+         neoterm --profile --saved-password NAME [--user U] (password from $NEOTERM_SAVED_PASSWORD)\n  \
+         neoterm --profile --save --one-key NAME user@host (the session logs in with saved NAME)\n  \
          add --lang en|id to --window/--ssh/--settings for one run\n  \
          add --lock to --window/--ssh for the lock screen (master password)"
     );
@@ -172,7 +178,8 @@ fn replay(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let opts = parse(args)?;
     let (program, program_args) = opts.rest.split_first().ok_or("--record butuh command")?;
-    let mut session = pty::LocalSession::spawn(program, program_args, opts.columns, opts.rows, None)?;
+    let mut session =
+        pty::LocalSession::spawn(program, program_args, opts.columns, opts.rows, None)?;
 
     // ponytail: input is sent after a fixed delay; switch to prompt detection if needed.
     std::thread::sleep(Duration::from_millis(300));
@@ -180,7 +187,10 @@ fn record(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         session.write(&std::fs::read(path)?)?;
     }
     if !session.wait(opts.timeout) {
-        eprintln!("neoterm: timeout {}ms, proses dimatikan", opts.timeout.as_millis());
+        eprintln!(
+            "neoterm: timeout {}ms, proses dimatikan",
+            opts.timeout.as_millis()
+        );
     }
     println!("{}", session.into_screen().dump());
     Ok(ExitCode::SUCCESS)
@@ -204,8 +214,11 @@ fn window(
     }
     // Settings come from `user.config`; a command on the CLI still wins over them.
     let settings = ui::Settings::read(&Profile::open(profile_name()));
-    let (program, extra) =
-        if rest.is_empty() { (settings.program(), Vec::new()) } else { (rest.remove(0), rest) };
+    let (program, extra) = if rest.is_empty() {
+        (settings.program(), Vec::new())
+    } else {
+        (rest.remove(0), rest)
+    };
     let cli = !extra.is_empty() || program != settings.program();
     let (columns, rows) = (opts.columns, opts.rows);
     // `process.workingDirectory` only applies when no command/dir was given on the CLI.
@@ -214,8 +227,11 @@ fn window(
     // Ctrl+Shift+T: the CLI command when there is one, else the profile's shell + directory.
     let profile = settings.clone();
     let spawn: ui::Spawn = Box::new(move |cwd: Option<String>| {
-        let (program, args) =
-            if cli { (program.clone(), extra.clone()) } else { (profile.program(), Vec::new()) };
+        let (program, args) = if cli {
+            (program.clone(), extra.clone())
+        } else {
+            (profile.program(), Vec::new())
+        };
         let cwd = cwd.or_else(|| (!cli).then(|| profile.directory()).flatten());
         pty::LocalSession::spawn(&program, &args, columns, rows, cwd)
             .map(|session| Box::new(session) as Box<dyn Session>)
@@ -227,19 +243,26 @@ fn window(
         "Shell",
         Some(spawn),
         Some(session_spawn(false)),
-        Some(ui::ShellSpawn { settings, columns, rows, open_settings: settings_dialog }),
+        Some(ui::ShellSpawn {
+            settings,
+            columns,
+            rows,
+            open_settings: settings_dialog,
+        }),
         opts.lang,
     )?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// Profile + lock screen password; from env, never argv (argv leaks through `ps`).
+/// A profile with a master password always shows the lock screen; `--lock` forces it too.
 fn lock_screen(lock: bool) -> Option<(Profile, String)> {
-    if !lock {
+    let password = std::env::var("NEOTERM_MASTER_PASSWORD").ok();
+    let profile = Profile::open(profile_name());
+    if !lock && !profile.has_master_password() {
         return None;
     }
-    let password = std::env::var("NEOTERM_MASTER_PASSWORD").ok()?;
-    Some((Profile::open(profile_name()), password))
+    Some((profile, password.unwrap_or_default()))
 }
 
 /// Active profile name: `$NEOTERM_PROFILE`, default `default`.
@@ -254,12 +277,20 @@ fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut list = false;
     let mut master = None;
     let mut password = None;
+    let mut one_key = None;
+    let mut saved = None;
+    let mut user = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--save" => save = Some(take(args, &mut i, "--save")?),
             "--master-password" => master = Some(take(args, &mut i, "--master-password")?),
             "--password" => password = Some(take(args, &mut i, "--password")?),
+            // Name of a password manager entry (`terminal/onekeys.config`) to log in with.
+            "--one-key" => one_key = Some(take(args, &mut i, "--one-key")?),
+            // Password manager: store `NEOTERM_SAVED_PASSWORD` under this name.
+            "--saved-password" => saved = Some(take(args, &mut i, "--saved-password")?),
+            "--user" => user = Some(take(args, &mut i, "--user")?),
             "--list" => list = true,
             other => name = other.to_owned(),
         }
@@ -270,14 +301,47 @@ fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         profile.set_master_password(master)?;
         println!("master password diset untuk profil {}", profile.name);
     }
+    // `--saved-password NAME` stores `NEOTERM_SAVED_PASSWORD` under that name (env, not argv).
+    if let Some(entry_name) = &saved {
+        if !neoterm::session::store::valid_name(entry_name) {
+            return Err("neoterm: nama password tidak valid".into());
+        }
+        let password = std::env::var("NEOTERM_SAVED_PASSWORD")
+            .map_err(|_| "neoterm: set NEOTERM_SAVED_PASSWORD (argv bocor lewat ps)")?;
+        let key = master
+            .clone()
+            .or_else(|| std::env::var("NEOTERM_MASTER_PASSWORD").ok());
+        let Some(key) = key else {
+            return Err("neoterm: master password dibutuhkan untuk menyimpan password".into());
+        };
+        let mut entries = profile.load_passwords()?;
+        let mut entry = StoredPassword {
+            name: entry_name.clone(),
+            user: user.clone().unwrap_or_default(),
+            password,
+        };
+        profile.seal_passwords(std::slice::from_mut(&mut entry), &key)?;
+        match entries.iter_mut().find(|other| other.name == entry.name) {
+            Some(existing) => *existing = entry,
+            None => entries.push(entry),
+        }
+        profile.save_passwords(&entries)?;
+        println!(
+            "password {} disimpan untuk profil {}",
+            entry_name, profile.name
+        );
+    }
     if let Some(session) = &save {
         let endpoint = parse_one_endpoint(session)?;
         let mut sessions = profile.load_sessions()?;
         let mut stored = StoredSession::from_endpoint(&endpoint);
         stored.password = password.clone().unwrap_or_default();
+        stored.one_key = one_key.clone().unwrap_or_default();
         // Sealing needs the master password: from `--master-password` or env (no `ps` leak).
         if !stored.password.is_empty() {
-            let key = master.clone().or_else(|| std::env::var("NEOTERM_MASTER_PASSWORD").ok());
+            let key = master
+                .clone()
+                .or_else(|| std::env::var("NEOTERM_MASTER_PASSWORD").ok());
             match &key {
                 Some(key) => profile.seal_secrets(std::slice::from_mut(&mut stored), key)?,
                 None => eprintln!("neoterm: password tidak disimpan tanpa master password"),
@@ -286,16 +350,32 @@ fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         sessions.push(stored);
         profile.save_sessions(&sessions)?;
     }
-    if list || save.is_some() || master.is_some() {
+    if list || save.is_some() || master.is_some() || saved.is_some() {
         for session in profile.load_sessions()? {
-            println!("{}\t{}\t{}@{}:{}", session.uuid, session.label, session.user, session.target, session.port);
+            println!(
+                "{}\t{}\t{}@{}:{}",
+                session.uuid, session.label, session.user, session.target, session.port
+            );
         }
         return Ok(ExitCode::SUCCESS);
     }
     println!("profil {}", profile.name);
-    println!("master password: {}", if profile.has_master_password() { "set" } else { "belum" });
+    println!(
+        "master password: {}",
+        if profile.has_master_password() {
+            "set"
+        } else {
+            "belum"
+        }
+    );
+    for entry in profile.load_passwords()? {
+        println!("password\t{}\t{}", entry.name, entry.user);
+    }
     for session in profile.load_sessions()? {
-        println!("{}\t{}\t{}@{}:{}", session.uuid, session.label, session.user, session.target, session.port);
+        println!(
+            "{}\t{}\t{}@{}:{}",
+            session.uuid, session.label, session.user, session.target, session.port
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -345,7 +425,11 @@ fn script_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// `--statusbar`: render the M6 status line from the script config + a host snapshot.
 fn statusbar_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut file = None;
-    let mut host = script::Host { columns: 80, rows: 24, ..script::Host::default() };
+    let mut host = script::Host {
+        columns: 80,
+        rows: 24,
+        ..script::Host::default()
+    };
     let mut json = false;
     let mut i = 0;
     while i < args.len() {
@@ -374,7 +458,6 @@ fn statusbar_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     Ok(ExitCode::SUCCESS)
 }
-
 
 /// `--sftp` options (no jump; a single host).
 struct SftpOptions {
@@ -415,7 +498,8 @@ impl SftpOptions {
                 "--ls" => opts.command = SftpCommand::Ls(take(args, &mut i, "--ls")?),
                 "--get" => {
                     let remote = take(args, &mut i, "--get")?;
-                    opts.command = SftpCommand::Get(remote.clone(), take(args, &mut i, "--get")?.into());
+                    opts.command =
+                        SftpCommand::Get(remote.clone(), take(args, &mut i, "--get")?.into());
                 }
                 "--put" => {
                     let local = take(args, &mut i, "--put")?.into();
@@ -439,7 +523,12 @@ impl SftpOptions {
         } else {
             ssh::Auth::Agent
         };
-        ssh::Endpoint { host: self.target.clone(), port: self.port, user: self.user.clone(), auth }
+        ssh::Endpoint {
+            host: self.target.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            auth,
+        }
     }
 }
 
@@ -464,12 +553,16 @@ fn sftp_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
     let transfer = match &opts.command {
-        SftpCommand::Get(remote, local) => {
-            sftp::Xfer { op: sftp::Op::Download, local: local.clone(), remote: remote.clone() }
-        }
-        SftpCommand::Put(local, remote) => {
-            sftp::Xfer { op: sftp::Op::Upload, local: local.clone(), remote: remote.clone() }
-        }
+        SftpCommand::Get(remote, local) => sftp::Xfer {
+            op: sftp::Op::Download,
+            local: local.clone(),
+            remote: remote.clone(),
+        },
+        SftpCommand::Put(local, remote) => sftp::Xfer {
+            op: sftp::Op::Upload,
+            local: local.clone(),
+            remote: remote.clone(),
+        },
         SftpCommand::Ls(_) => unreachable!("ls sudah ditangani"),
     };
     for result in sftp::run_queue(&client, &[transfer]) {
@@ -540,7 +633,10 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
                 let program = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned());
                 let session = pty::LocalSession::spawn(&program, &[], 80, 24, cwd)
                     .map_err(|error| error.to_string())?;
-                Ok(ui::Opened { session: Box::new(session), sftp: None })
+                Ok(ui::Opened {
+                    session: Box::new(session),
+                    sftp: None,
+                })
             }
             "telnet" => {
                 let session = telnet::TelnetSession::connect(
@@ -551,7 +647,10 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
                     &stored.term,
                 )
                 .map_err(|error| error.to_string())?;
-                Ok(ui::Opened { session: Box::new(session), sftp: None })
+                Ok(ui::Opened {
+                    session: Box::new(session),
+                    sftp: None,
+                })
             }
             _ => {
                 let auth = if !stored.password.is_empty() {
@@ -581,7 +680,10 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
                 } else {
                     None
                 };
-                Ok(ui::Opened { session: Box::new(session), sftp })
+                Ok(ui::Opened {
+                    session: Box::new(session),
+                    sftp,
+                })
             }
         }
     })
@@ -607,7 +709,12 @@ fn parse_endpoint(
     } else {
         ssh::Auth::Agent
     };
-    Ok(ssh::Endpoint { host, port, user, auth })
+    Ok(ssh::Endpoint {
+        host,
+        port,
+        user,
+        auth,
+    })
 }
 
 struct SshOptions {
@@ -769,7 +876,11 @@ fn dump_menus(menus: &[menu::Menu]) -> Vec<(String, String)> {
                     walk(inner, depth + 1, out);
                 }
                 menu::Item::Action { label, id } => {
-                    let detail = if id.is_empty() { label.clone() } else { format!("{label} = {id}") };
+                    let detail = if id.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{label} = {id}")
+                    };
                     out.push(("  ".repeat(depth + 1), detail));
                 }
             }

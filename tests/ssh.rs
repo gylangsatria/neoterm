@@ -12,7 +12,10 @@ const HOST_KEY: &str = include_str!("keys/test_host_ed25519");
 
 /// Local tests must not touch `~/.ssh/known_hosts` (that is tested separately).
 fn test_config() -> SshConfig {
-    SshConfig { host_keys: HostKeys::AcceptAny, ..SshConfig::default() }
+    SshConfig {
+        host_keys: HostKeys::AcceptAny,
+        ..SshConfig::default()
+    }
 }
 
 #[derive(Default)]
@@ -42,8 +45,16 @@ struct Handler {
 impl server::Handler for Handler {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<ServerAuth, Self::Error> {
-        Ok(if password == "secret" { ServerAuth::Accept } else { ServerAuth::reject() })
+    async fn auth_password(
+        &mut self,
+        _user: &str,
+        password: &str,
+    ) -> Result<ServerAuth, Self::Error> {
+        Ok(if password == "secret" {
+            ServerAuth::Accept
+        } else {
+            ServerAuth::reject()
+        })
     }
 
     async fn auth_publickey(
@@ -167,7 +178,11 @@ impl server::Server for TestServer {
     type Handler = Handler;
 
     fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> Handler {
-        Handler { rows: 0, store: Arc::clone(&self.store), shells: HashSet::new() }
+        Handler {
+            rows: 0,
+            store: Arc::clone(&self.store),
+            shells: HashSet::new(),
+        }
     }
 
     fn handle_session_error(&mut self, error: <Handler as server::Handler>::Error) {
@@ -194,7 +209,9 @@ fn start_server() -> (u16, Arc<Store>, ServerGuard) {
         .unwrap();
     let store = Arc::new(Store::default());
     let listener = runtime.block_on(async {
-        tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap()
+        tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap()
     });
     let port = listener.local_addr().unwrap().port();
 
@@ -205,7 +222,9 @@ fn start_server() -> (u16, Arc<Store>, ServerGuard) {
         auth_rejection_time_initial: Some(std::time::Duration::from_millis(0)),
         ..server::Config::default()
     });
-    let mut server = TestServer { store: Arc::clone(&store) };
+    let mut server = TestServer {
+        store: Arc::clone(&store),
+    };
     runtime.spawn(async move {
         let running = server.run_on_socket(config, &listener);
         let _ = running.await;
@@ -216,7 +235,10 @@ fn start_server() -> (u16, Arc<Store>, ServerGuard) {
 fn read_screen(session: &SshSession) -> String {
     let screen = session.screen();
     let screen = screen.lock().unwrap();
-    (0..screen.screen_lines()).map(|row| screen.row_text(row)).collect::<Vec<_>>().join("\n")
+    (0..screen.screen_lines())
+        .map(|row| screen.row_text(row))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Wait until the screen contains `needle`, at most 5 seconds.
@@ -227,7 +249,10 @@ fn wait_for(session: &mut SshSession, needle: &str) -> String {
         if text.contains(needle) {
             return text;
         }
-        assert!(std::time::Instant::now() < deadline, "menunggu {needle:?}, layar:\n{text}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "menunggu {needle:?}, layar:\n{text}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -239,7 +264,10 @@ fn host_key_is_recorded_and_change_is_rejected() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("known_hosts");
     let _ = std::fs::remove_file(&path);
-    let config = SshConfig { host_keys: HostKeys::KnownHosts(path.clone()), ..SshConfig::default() };
+    let config = SshConfig {
+        host_keys: HostKeys::KnownHosts(path.clone()),
+        ..SshConfig::default()
+    };
     let endpoint = Endpoint {
         host: "127.0.0.1".into(),
         port,
@@ -260,7 +288,11 @@ fn host_key_is_recorded_and_change_is_rejected() {
     )
     .unwrap();
     let impostor: Vec<&str> = impostor.split_whitespace().take(2).collect();
-    std::fs::write(&path, format!("[127.0.0.1]:{port} {}\n", impostor.join(" "))).unwrap();
+    std::fs::write(
+        &path,
+        format!("[127.0.0.1]:{port} {}\n", impostor.join(" ")),
+    )
+    .unwrap();
     let error = match SshSession::connect(&[], &endpoint, 80, 24, &config) {
         Ok(_) => panic!("key berubah harus ditolak"),
         Err(error) => error,
@@ -291,7 +323,10 @@ fn password_shell_roundtrip() {
     session.write(b"again").unwrap();
     let text = wait_for(&mut session, "rows=40");
     assert!(text.contains("rows=40"), "{text}");
-    assert_eq!(store.shell_output.lock().unwrap().as_str(), "rows=40 got=again");
+    assert_eq!(
+        store.shell_output.lock().unwrap().as_str(),
+        "rows=40 got=again"
+    );
 }
 
 /// The GUI must unseal a `{cipher}` password marker before connecting.
@@ -301,7 +336,10 @@ fn sealed_password_unseals_before_connecting() {
 
     let (port, _, _guard) = start_server();
     let root = std::env::temp_dir().join(format!("neoterm-profile-{}", free_port()));
-    let profile = Profile { name: "default".to_owned(), root: root.clone() };
+    let profile = Profile {
+        name: "default".to_owned(),
+        root: root.clone(),
+    };
     let mut sessions = vec![StoredSession {
         uuid: "sealed-1".to_owned(),
         label: "test".to_owned(),
@@ -324,16 +362,33 @@ fn sealed_password_unseals_before_connecting() {
 
     // The JSON holds a `{cipher}...` marker, not the password.
     let mut loaded = profile.load_sessions().unwrap();
-    assert!(loaded[0].password.starts_with("{cipher}"), "{}", loaded[0].password);
+    assert!(
+        loaded[0].password.starts_with("{cipher}"),
+        "{}",
+        loaded[0].password
+    );
     // Sending the marker as the password is rejected.
-    let error = SshSession::connect(&[], &endpoint(loaded[0].password.clone()), 80, 24, &test_config())
-        .err()
-        .expect("marker bocor harus gagal auth");
+    let error = SshSession::connect(
+        &[],
+        &endpoint(loaded[0].password.clone()),
+        80,
+        24,
+        &test_config(),
+    )
+    .err()
+    .expect("marker bocor harus gagal auth");
     assert!(error.to_string().contains("auth gagal"), "{error}");
 
     // Unsealing restores the real password and the connection succeeds.
     profile.unseal_secrets(&mut loaded, "master");
-    SshSession::connect(&[], &endpoint(loaded[0].password.clone()), 80, 24, &test_config()).unwrap();
+    SshSession::connect(
+        &[],
+        &endpoint(loaded[0].password.clone()),
+        80,
+        24,
+        &test_config(),
+    )
+    .unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -376,12 +431,18 @@ fn exec_runs_a_single_command() {
         user: "tester".into(),
         auth: Auth::Password("secret".into()),
     };
-    let config = SshConfig { command: Some("run".into()), ..test_config() };
+    let config = SshConfig {
+        command: Some("run".into()),
+        ..test_config()
+    };
     let mut session = SshSession::connect(&[], &endpoint, 80, 24, &config).unwrap();
     let text = wait_for(&mut session, "ran=run");
     assert!(text.contains("ran=run"), "{text}");
     assert_eq!(store.exec_output.lock().unwrap().as_str(), "run");
-    assert!(store.shell_output.lock().unwrap().is_empty(), "exec tidak lewat shell_request");
+    assert!(
+        store.shell_output.lock().unwrap().is_empty(),
+        "exec tidak lewat shell_request"
+    );
 }
 
 #[test]
@@ -390,7 +451,9 @@ fn jump_host_forwards_direct_tcpip() {
     let target = start_server();
     // ProxyJump: the gateway dials the target; the port is freed first to avoid self-connect.
     let dialed = free_port();
-    gateway.1.set_forward(dialed as u32, format!("127.0.0.1:{}", target.0));
+    gateway
+        .1
+        .set_forward(dialed as u32, format!("127.0.0.1:{}", target.0));
 
     let hop = Endpoint {
         host: "127.0.0.1".into(),
@@ -404,8 +467,7 @@ fn jump_host_forwards_direct_tcpip() {
         user: "tester".into(),
         auth: Auth::Password("secret".into()),
     };
-    let mut session =
-        SshSession::connect(&[hop], &endpoint, 80, 24, &test_config()).unwrap();
+    let mut session = SshSession::connect(&[hop], &endpoint, 80, 24, &test_config()).unwrap();
     assert!(wait_for(&mut session, "ready").contains("ready"));
     session.write(b"via-jump").unwrap();
     let text = wait_for(&mut session, "got=via-jump");
@@ -442,26 +504,40 @@ fn cli_dump_prints_remote_screen() {
     let _ = std::fs::remove_file(&input);
 }
 
-/// M3: `--profile` saves sessions from the CLI into `~/.wind/profiles`.
+/// M3: `--profile` saves sessions from the CLI into `~/.neoterm/profiles`.
 #[test]
 fn cli_profile_saves_and_lists_sessions() {
     let home = std::env::temp_dir().join(format!("neoterm-home-{}", free_port()));
     std::fs::create_dir_all(&home).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
         .env("HOME", &home)
-        .args(["--profile", "--save", "deploy@host.example:2222", "--master-password", "hunter2"])
+        .args([
+            "--profile",
+            "--save",
+            "deploy@host.example:2222",
+            "--master-password",
+            "hunter2",
+        ])
         .output()
         .unwrap();
     assert!(output.status.success(), "{:?}", output.status);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("deploy@host.example:2222"), "out:\n{stdout}");
+    assert!(
+        stdout.contains("deploy@host.example:2222"),
+        "out:\n{stdout}"
+    );
 
     // Sessions are stored in the dossier layout; the master password is never plain.
     let sessions =
-        std::fs::read_to_string(home.join(".wind/profiles/default/terminal/user.sessions")).unwrap();
-    assert!(sessions.contains("\"target\": \"host.example\""), "{sessions}");
+        std::fs::read_to_string(home.join(".neoterm/profiles/default/terminal/user.sessions"))
+            .unwrap();
+    assert!(
+        sessions.contains("\"target\": \"host.example\""),
+        "{sessions}"
+    );
     assert!(sessions.contains("\"port\": 2222"), "{sessions}");
-    let config = std::fs::read_to_string(home.join(".wind/profiles/default/user.config")).unwrap();
+    let config =
+        std::fs::read_to_string(home.join(".neoterm/profiles/default/user.config")).unwrap();
     assert!(!config.contains("hunter2"), "{config}");
 
     // `--list` on the same profile reads that session back.

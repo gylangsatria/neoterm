@@ -26,11 +26,11 @@ pub struct Style {
 /// Bundled theme: just one (`dige-black`), hand-written, not a WindTerm asset.
 pub const BUNDLED: &str = include_str!("../data/themes/dige-black.theme");
 
-/// `~/.wind/themes` direction; a user theme replaces the bundled one of that name.
+/// `~/.neoterm/themes`; a user theme replaces the bundled one of that name.
 pub fn themes_root() -> PathBuf {
     match std::env::var_os("HOME") {
-        Some(home) => Path::new(&home).join(".wind/themes"),
-        None => PathBuf::from(".wind/themes"),
+        Some(home) => Path::new(&home).join(".neoterm/themes"),
+        None => PathBuf::from(".neoterm/themes"),
     }
 }
 
@@ -45,7 +45,7 @@ impl Theme {
         Self::parse(BUNDLED)
     }
 
-    /// Named theme: `~/.wind/themes/<name>.theme` first, else the bundled one.
+    /// Named theme: `~/.neoterm/themes/<name>.theme` first, else the bundled one.
     pub fn load(name: &str) -> Result<Self, String> {
         let path = themes_root().join(format!("{name}.theme"));
         if let Ok(source) = std::fs::read_to_string(&path) {
@@ -121,7 +121,7 @@ mod tests {
             .collect();
         for color in colors {
             assert!(Theme::rgba(color).is_some(), "{color} bukan warna hex");
-        };
+        }
     }
 
     #[test]

@@ -33,7 +33,10 @@ pub struct Menu {
 pub enum Item {
     Sub(Menu),
     /// Empty `id` = unmapped (entry shows disabled).
-    Action { label: String, id: String },
+    Action {
+        label: String,
+        id: String,
+    },
     Separator,
 }
 
@@ -115,16 +118,25 @@ fn build(label: String, entries: Vec<Entry>, registry: &Registry) -> Menu {
                 let label = entry_label(&action, registry);
                 Item::Action { label, id: action }
             }
-            other => Item::Action { label: other.label(), id: String::new() },
+            other => Item::Action {
+                label: other.label(),
+                id: String::new(),
+            },
         })
         .collect();
-    Menu { label, entries: items }
+    Menu {
+        label,
+        entries: items,
+    }
 }
 
 /// Labels owned by NeoTerm; the dossier text is skipped here (brand, JS body or an unknown id).
 const LABEL_OVERRIDES: &[(&str, &str)] = &[
     ("Help.About", "About NeoTerm"),
     ("Application.ThemeList", "Theme List"),
+    ("Application.PasswordManager", "Password Manager"),
+    ("Application.NewProfile", "New Profile"),
+    ("Application.SwitchProfile", "Profiles"),
     ("Editor.Copy", "Copy"),
     ("Editor.Paste", "Paste"),
     ("Window.FullScreen", "Full Screen"),
@@ -176,14 +188,19 @@ mod tests {
         let bar = menubar();
         let view = &bar.menus()[2].entries;
         assert!(
-            view.iter().any(|item| matches!(item, Item::Sub(menu) if !menu.entries.is_empty())),
+            view.iter()
+                .any(|item| matches!(item, Item::Sub(menu) if !menu.entries.is_empty())),
             "View harus punya submenu"
         );
         // Unmapped `{"CommandBar": ..}` shows disabled as `<..>`, never vanishes.
-        assert!(view.iter().chain(&bar.menus()[3].entries).any(|item| matches!(
-            item,
-            Item::Action { label, id } if id.is_empty() && label.starts_with('<')
-        )));
+        assert!(
+            view.iter()
+                .chain(&bar.menus()[3].entries)
+                .any(|item| matches!(
+                    item,
+                    Item::Action { label, id } if id.is_empty() && label.starts_with('<')
+                ))
+        );
     }
 
     #[test]
@@ -197,7 +214,10 @@ mod tests {
             )),
             "Help.About must not show the dossier brand text: {help:?}"
         );
-        assert!(!format!("{:?}", bar.menus()).contains("WindTerm"), "brand leak in menu labels");
+        assert!(
+            !format!("{:?}", bar.menus()).contains("WindTerm"),
+            "brand leak in menu labels"
+        );
     }
 
     #[test]
@@ -229,7 +249,10 @@ mod tests {
     fn actions_run_through_the_engine() {
         let registry = Registry::bundled().unwrap();
         let (engine, _) = engine_with_menubar(registry, &Host::default()).unwrap();
-        assert_eq!(run_action(&engine, "Application.ThemeList").unwrap(), "[Theme list is empty]");
+        assert_eq!(
+            run_action(&engine, "Application.ThemeList").unwrap(),
+            "[Theme list is empty]"
+        );
         assert!(run_action(&engine, "Tidak.Ada").is_err());
     }
 
@@ -245,5 +268,3 @@ mod tests {
         assert_eq!(bar.menus()[0].entries[1], Item::Separator);
     }
 }
-
-

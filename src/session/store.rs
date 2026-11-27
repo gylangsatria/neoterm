@@ -40,11 +40,31 @@ pub struct StoredSession {
     pub sftp: bool,
     /// Plaintext password is a legacy fallback; new sessions seal a blob (see `seal_secrets`).
     pub password: String,
+    /// Name of the saved password this session logs in with (`terminal/onekeys.config`).
+    #[serde(rename = "oneKey")]
+    pub one_key: String,
+}
+
+/// One entry of the per-profile password manager (`terminal/onekeys.config`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct StoredPassword {
+    pub name: String,
+    pub user: String,
+    /// `{cipher}terminal/onekey.<name>.password` once sealed, plaintext only in memory.
+    pub password: String,
+}
+
+impl StoredPassword {
+    /// Path of this entry's encrypted password blob.
+    fn secret_path(&self) -> String {
+        format!("terminal/onekey.{}.password", self.name)
+    }
 }
 
 impl StoredSession {
-    /// Path of this session's encrypted password blob.
-    fn secret_path(&self) -> String {
+    /// Path of this session's encrypted password blob (also used by the GUI when sealing).
+    pub fn secret_path(&self) -> String {
         format!("terminal/session.{}.password", self.uuid)
     }
 }
@@ -75,7 +95,11 @@ pub struct Profile {
 
 impl Profile {
     /// Replace each session `password` with an encrypted blob; needs a master password set.
-    pub fn seal_secrets(&self, sessions: &mut [StoredSession], password: &str) -> Result<(), BoxError> {
+    pub fn seal_secrets(
+        &self,
+        sessions: &mut [StoredSession],
+        password: &str,
+    ) -> Result<(), BoxError> {
         for session in sessions.iter_mut() {
             if session.password.is_empty() {
                 continue;
@@ -100,6 +124,69 @@ impl Profile {
             }
         }
     }
+
+    /// Password manager entries; seal them with `seal_passwords` before `save_passwords`.
+    pub fn load_passwords(&self) -> Result<Vec<StoredPassword>, BoxError> {
+        read_json(&self.passwords_path())
+    }
+
+    pub fn save_passwords(&self, passwords: &[StoredPassword]) -> Result<(), BoxError> {
+        write_json(&self.passwords_path(), passwords)
+    }
+
+    /// Same sealing as sessions: each entry's `password` becomes a `{cipher}` blob reference.
+    pub fn seal_passwords(
+        &self,
+        passwords: &mut [StoredPassword],
+        password: &str,
+    ) -> Result<(), BoxError> {
+        for entry in passwords.iter_mut() {
+            if entry.password.is_empty() {
+                continue;
+            }
+            let path = entry.secret_path();
+            self.save_secret(&path, password, &entry.password)?;
+            entry.password = format!("{{cipher}}{path}");
+        }
+        Ok(())
+    }
+
+    /// Fill in plaintext passwords; entries whose blob is missing/undecryptable keep the marker.
+    pub fn unseal_passwords(&self, passwords: &mut [StoredPassword], password: &str) {
+        for entry in passwords.iter_mut() {
+            let Some(path) = entry.password.strip_prefix("{cipher}") else {
+                continue;
+            };
+            let path = path.to_owned();
+            if let Ok(plaintext) = self.load_secret(&path, password) {
+                entry.password = plaintext;
+            }
+        }
+    }
+
+    /// Password a session logs in with: its `oneKey` entry first, then its own blob/plaintext.
+    pub fn password_for(
+        &self,
+        session: &StoredSession,
+        passwords: &[StoredPassword],
+        master: &str,
+    ) -> Option<String> {
+        if !session.one_key.is_empty()
+            && let Some(entry) = passwords.iter().find(|entry| entry.name == session.one_key)
+            && !entry.password.is_empty()
+        {
+            return Some(self.reveal(&entry.password, master));
+        }
+        (!session.password.is_empty()).then(|| self.reveal(&session.password, master))
+    }
+
+    /// Plaintext behind a `{cipher}` marker; a blob that cannot be read comes back empty.
+    fn reveal(&self, stored: &str, master: &str) -> String {
+        match stored.strip_prefix("{cipher}") {
+            Some(path) => self.load_secret(path, master).unwrap_or_default(),
+            None => stored.to_owned(),
+        }
+    }
 }
 
 impl Profile {
@@ -111,6 +198,31 @@ impl Profile {
 
     fn sessions_path(&self) -> PathBuf {
         self.root.join("terminal/user.sessions")
+    }
+
+    /// Password manager store; the WindTerm name for one-key login entries.
+    fn passwords_path(&self) -> PathBuf {
+        self.root.join("terminal/onekeys.config")
+    }
+
+    /// Every profile name under `~/.neoterm/profiles` (sorted), for the Tools -> Profile dialog.
+    pub fn names() -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(profiles_root()) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Create the profile directory so a new profile opens with empty sessions/config.
+    pub fn create(&self) -> Result<(), BoxError> {
+        std::fs::create_dir_all(self.root.join("terminal"))?;
+        Ok(())
     }
 
     fn config_path(&self) -> PathBuf {
@@ -138,7 +250,10 @@ impl Profile {
     }
 
     /// Replace `user.config`; pass the map from `config_map` so the master-password keys survive.
-    pub fn set_config_map(&self, config: &BTreeMap<String, serde_json::Value>) -> Result<(), BoxError> {
+    pub fn set_config_map(
+        &self,
+        config: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), BoxError> {
         write_json(&self.config_path(), config)
     }
 
@@ -154,7 +269,10 @@ impl Profile {
     pub fn has_master_password(&self) -> bool {
         let config: BTreeMap<String, serde_json::Value> =
             read_json(&self.config_path()).unwrap_or_default();
-        config.get("application.masterPassword").and_then(serde_json::Value::as_bool) == Some(true)
+        config
+            .get("application.masterPassword")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
     }
 
     /// Set the master password: `application.masterPassword` + `fingerprint` + `uuidSalt`.
@@ -165,7 +283,10 @@ impl Profile {
             read_json(&self.config_path()).unwrap_or_default();
         config.insert("application.masterPassword".to_owned(), true.into());
         config.insert("application.uuidSalt".to_owned(), B64.encode(salt).into());
-        config.insert("application.fingerprint".to_owned(), B64.encode(fingerprint).into());
+        config.insert(
+            "application.fingerprint".to_owned(),
+            B64.encode(fingerprint).into(),
+        );
         write_json(&self.config_path(), &config)
     }
 
@@ -176,8 +297,12 @@ impl Profile {
             return false;
         };
         let (Some(salt), Some(fingerprint)) = (
-            config.get("application.uuidSalt").and_then(serde_json::Value::as_str),
-            config.get("application.fingerprint").and_then(serde_json::Value::as_str),
+            config
+                .get("application.uuidSalt")
+                .and_then(serde_json::Value::as_str),
+            config
+                .get("application.fingerprint")
+                .and_then(serde_json::Value::as_str),
         ) else {
             return false;
         };
@@ -226,11 +351,11 @@ impl Profile {
     }
 }
 
-/// `~/.wind/profiles`; tests set `Profile.root` so `$HOME` is never touched.
+/// `~/.neoterm/profiles`; tests set `Profile.root` so `$HOME` is never touched.
 pub fn profiles_root() -> PathBuf {
     match std::env::var_os("HOME") {
-        Some(home) => Path::new(&home).join(".wind/profiles"),
-        None => PathBuf::from(".wind/profiles"),
+        Some(home) => Path::new(&home).join(".neoterm/profiles"),
+        None => PathBuf::from(".neoterm/profiles"),
     }
 }
 
@@ -264,6 +389,11 @@ pub fn uuid() -> String {
     )
 }
 
+/// Profile and password-manager names; both become file names, so no separators or dots.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+}
+
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T, BoxError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(serde_json::from_str(&text)?),
@@ -293,7 +423,10 @@ mod tests {
     /// Profile in a unique dir; `root` is set explicitly so tests never touch the real `$HOME`.
     fn profile(name: &str) -> Profile {
         let root = std::env::temp_dir().join(format!("neoterm-{}", uuid()));
-        Profile { name: name.to_owned(), root: root.join(name) }
+        Profile {
+            name: name.to_owned(),
+            root: root.join(name),
+        }
     }
 
     #[test]
@@ -308,7 +441,9 @@ mod tests {
             user: "root".to_owned(),
             ..StoredSession::default()
         };
-        profile.save_sessions(std::slice::from_ref(&session)).unwrap();
+        profile
+            .save_sessions(std::slice::from_ref(&session))
+            .unwrap();
         assert_eq!(profile.load_sessions().unwrap(), vec![session]);
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
@@ -316,8 +451,13 @@ mod tests {
     #[test]
     fn secret_roundtrip_and_wrong_password_fails() {
         let profile = profile("default");
-        profile.save_secret("global/greeting", "hunter2", "halo dunia").unwrap();
-        assert_eq!(profile.load_secret("global/greeting", "hunter2").unwrap(), "halo dunia");
+        profile
+            .save_secret("global/greeting", "hunter2", "halo dunia")
+            .unwrap();
+        assert_eq!(
+            profile.load_secret("global/greeting", "hunter2").unwrap(),
+            "halo dunia"
+        );
         assert!(profile.load_secret("global/greeting", "salah").is_err());
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
@@ -325,18 +465,22 @@ mod tests {
     #[test]
     fn secret_blob_is_iv_plus_ciphertext_blocks() {
         let profile = profile("default");
-        profile.save_secret("global/greeting", "p", "hello").unwrap();
-        let blob =
-            B64.decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
-                .unwrap();
+        profile
+            .save_secret("global/greeting", "p", "hello")
+            .unwrap();
+        let blob = B64
+            .decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
+            .unwrap();
         // 16-byte IV + ciphertext in 16-byte blocks.
         assert!(blob.len() > IV_LEN);
         assert_eq!((blob.len() - IV_LEN) % 16, 0);
         // A random IV means the same message yields a different blob.
-        profile.save_secret("global/greeting", "p", "hello").unwrap();
-        let again =
-            B64.decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
-                .unwrap();
+        profile
+            .save_secret("global/greeting", "p", "hello")
+            .unwrap();
+        let again = B64
+            .decode(std::fs::read_to_string(profile.root.join("global/greeting")).unwrap())
+            .unwrap();
         assert_ne!(blob, again);
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
@@ -348,7 +492,10 @@ mod tests {
         profile.set_master_password("hunter2").unwrap();
         assert!(profile.has_master_password());
         let raw = std::fs::read_to_string(profile.root.join("user.config")).unwrap();
-        assert!(!raw.contains("hunter2"), "password polos tidak boleh tertulis: {raw}");
+        assert!(
+            !raw.contains("hunter2"),
+            "password polos tidak boleh tertulis: {raw}"
+        );
         assert!(profile.verify_master_password("hunter2"));
         assert!(!profile.verify_master_password("salah"));
         std::fs::remove_dir_all(&profile.root).unwrap();
@@ -358,8 +505,13 @@ mod tests {
     fn config_values_roundtrip_without_clobbering_the_master_password() {
         let profile = profile("default");
         profile.set_master_password("hunter2").unwrap();
-        profile.set_config_value("text.zoomFactor", serde_json::json!(1.5)).unwrap();
-        assert_eq!(profile.config_value("text.zoomFactor"), Some(serde_json::json!(1.5)));
+        profile
+            .set_config_value("text.zoomFactor", serde_json::json!(1.5))
+            .unwrap();
+        assert_eq!(
+            profile.config_value("text.zoomFactor"),
+            Some(serde_json::json!(1.5))
+        );
         assert_eq!(profile.config_value("text.tidakAda"), None);
         // The master password keys survive a config write.
         assert!(profile.has_master_password());
@@ -396,11 +548,75 @@ mod tests {
     }
 
     #[test]
+    fn password_manager_roundtrip_and_session_one_key_resolves() {
+        let profile = profile("default");
+        let mut entries = vec![
+            StoredPassword {
+                name: "prod".to_owned(),
+                user: "root".to_owned(),
+                password: "rahasia".to_owned(),
+            },
+            StoredPassword {
+                name: "lab".to_owned(),
+                user: String::new(),
+                password: "lab123".to_owned(),
+            },
+        ];
+        profile.seal_passwords(&mut entries, "master").unwrap();
+        assert!(
+            entries[0]
+                .password
+                .starts_with("{cipher}terminal/onekey.prod.password")
+        );
+        profile.save_passwords(&entries).unwrap();
+        let raw = std::fs::read_to_string(profile.root.join("terminal/onekeys.config")).unwrap();
+        assert!(!raw.contains("rahasia"), "plaintext bocor: {raw}");
+
+        let mut loaded = profile.load_passwords().unwrap();
+        profile.unseal_passwords(&mut loaded, "master");
+        assert_eq!(loaded[0].password, "rahasia");
+        assert_eq!(loaded[1].password, "lab123");
+        // A wrong master password keeps the markers instead of failing.
+        let mut wrong = profile.load_passwords().unwrap();
+        profile.unseal_passwords(&mut wrong, "salah");
+        assert!(wrong[0].password.starts_with("{cipher}"));
+
+        let session = StoredSession {
+            one_key: "prod".to_owned(),
+            ..StoredSession::default()
+        };
+        assert_eq!(
+            profile.password_for(&session, &loaded, "master").as_deref(),
+            Some("rahasia")
+        );
+        // An unknown entry name falls back to the session's own (empty) password.
+        let missing = StoredSession {
+            one_key: "hilang".to_owned(),
+            ..StoredSession::default()
+        };
+        assert_eq!(profile.password_for(&missing, &loaded, "master"), None);
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn profile_names_are_safe_file_names() {
+        assert!(valid_name("default"));
+        assert!(valid_name("work-2026"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("../keluar"));
+        assert!(!valid_name(".hidden"));
+        assert!(!valid_name("a/b"));
+    }
+
+    #[test]
     fn uuid_looks_like_v4() {
         let id = uuid();
         assert_eq!(id.len(), 36);
         let parts: Vec<&str> = id.split('-').collect();
-        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
         assert!(parts[2].starts_with('4'));
         assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
     }

@@ -38,7 +38,13 @@ impl Lang {
 
     /// Unknown/empty codes fall back to English; `id_ID.UTF-8` and `in` count as Indonesian.
     pub fn from_id(id: &str) -> Self {
-        match id.trim().to_ascii_lowercase().split(['_', '-', '.', '@']).next().unwrap_or("") {
+        match id
+            .trim()
+            .to_ascii_lowercase()
+            .split(['_', '-', '.', '@'])
+            .next()
+            .unwrap_or("")
+        {
             "id" | "in" => Lang::Id,
             _ => Lang::En,
         }
@@ -147,11 +153,36 @@ pub enum L {
     Disconnected,
     KeyModeLocal,
     KeyModeRemote,
+    PasswordManager,
+    SavedPasswords,
+    NewPassword,
+    EditPassword,
+    PasswordsEmpty,
+    Name,
+    PasswordNameHint,
+    PasswordUserHint,
+    ManagerNeedsMaster,
+    ManagerUnlocked,
+    DeletePassword,
+    UseSavedPassword,
+    NoSavedPassword,
+    PasswordEntryMissing,
+    NameInvalid,
+    NewProfile,
+    ProfileName,
+    ProfileNameHint,
+    ProfileNameTaken,
+    Profiles,
+    ProfileActive,
+    ProfileMasterPassword,
+    ProfileMasterHint,
+    ProfileCreated,
+    ProfileCreateFailed,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 86] = [
+static EN_ID: [(&str, &str); 111] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -238,6 +269,31 @@ static EN_ID: [(&str, &str); 86] = [
     ("Disconnected", "Terputus"),
     ("Local", "Lokal"),
     ("Remote", "Remote"),
+    ("Password Manager", "Manajer Password"),
+    ("Saved passwords", "Password tersimpan"),
+    ("Add password", "Tambah password"),
+    ("Edit password", "Ubah password"),
+    ("No saved passwords in this profile yet.", "Belum ada password tersimpan di profil ini."),
+    ("Name", "Nama"),
+    ("label shown in the session dialog", "nama yang tampil di dialog sesi"),
+    ("user name (optional)", "nama pengguna (opsional)"),
+    ("Set a master password for this profile first.", "Set master password untuk profil ini dulu."),
+    ("Saved passwords are unlocked for this run.", "Password tersimpan terbuka untuk sesi ini."),
+    ("Delete password", "Hapus password"),
+    ("Use saved password", "Pakai password tersimpan"),
+    ("(none)", "(tidak ada)"),
+    ("no saved password named", "tidak ada password tersimpan bernama"),
+    ("name cannot be empty or start with a dot, and no / or \\", "nama tidak boleh kosong atau diawali titik, tanpa / atau \\"),
+    ("New profile", "Profil baru"),
+    ("Profile name", "Nama profil"),
+    ("letters, digits, - and _", "huruf, angka, - dan _"),
+    ("A profile with that name already exists.", "Profil dengan nama itu sudah ada."),
+    ("Profiles", "Daftar profil"),
+    ("active", "aktif"),
+    ("Master password (optional)", "Master password (opsional)"),
+    ("empty = no master password", "kosong = tanpa master password"),
+    ("Profile {} created", "Profil {} dibuat"),
+    ("profile not created: ", "profil gagal dibuat: "),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -271,7 +327,11 @@ mod tests {
         assert_eq!(Lang::from_id("in"), Lang::Id);
         assert_eq!(Lang::from_id("en_US"), Lang::En);
         assert_eq!(Lang::from_id(""), Lang::En);
-        assert_eq!(Lang::from_id("de"), Lang::En, "unknown codes fall back to English");
+        assert_eq!(
+            Lang::from_id("de"),
+            Lang::En,
+            "unknown codes fall back to English"
+        );
         for lang in Lang::all() {
             assert_eq!(Lang::from_id(lang.id()), lang);
         }
@@ -298,7 +358,10 @@ mod tests {
         let count = pairs(Lang::En).count();
         assert!(count > 80, "only {count} entries");
         assert!(pairs(Lang::En).all(|(en, tr)| en == tr));
-        assert!(pairs(Lang::Id).any(|(en, tr)| en != tr), "no Indonesian difference at all");
+        assert!(
+            pairs(Lang::Id).any(|(en, tr)| en != tr),
+            "no Indonesian difference at all"
+        );
         // Every row is at least a real, non-empty string.
         assert!(pairs(Lang::Id).all(|(_, tr)| !tr.is_empty()));
     }

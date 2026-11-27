@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2,
@@ -17,7 +17,7 @@ use crate::lang::{L, Lang, t};
 use crate::menu::{Item, Menubar};
 use crate::script::Engine;
 use crate::session::Session;
-use crate::session::store::Profile;
+use crate::session::store::{Profile, StoredPassword};
 use crate::sftp::human_size;
 use crate::statusbar::Statusbar;
 use crate::term::{Request, Screen};
@@ -30,6 +30,8 @@ pub struct LockState {
     input: String,
     error: Option<String>,
     unlocked: bool,
+    /// Master password of this run; kept only while unlocked, so sealing/unsealing works.
+    master: String,
 }
 
 impl LockState {
@@ -43,8 +45,14 @@ impl LockState {
                 profile.name
             );
         }
+        let unlocked = !locked || profile.verify_master_password(password);
         Self {
-            unlocked: !locked || profile.verify_master_password(password),
+            unlocked,
+            master: if unlocked {
+                password.to_owned()
+            } else {
+                String::new()
+            },
             profile,
             input: String::new(),
             error: None,
@@ -55,16 +63,18 @@ impl LockState {
     fn attempt(&mut self) {
         if self.profile.verify_master_password(&self.input) {
             self.unlocked = true;
+            self.master = std::mem::take(&mut self.input);
             self.error = None;
-        } else {
-            self.error = Some("master password salah".to_owned());
+            return;
         }
+        self.error = Some("master password salah".to_owned());
         self.input.clear();
     }
 
-    /// Relock after idle; the input state is cleared so no old password lingers.
+    /// Relock after idle; the password is dropped and the input state cleared.
     fn relock(&mut self) {
         self.unlocked = false;
+        self.master.clear();
         self.input.clear();
         self.error = None;
     }
@@ -119,9 +129,17 @@ pub fn run(
         "neoterm",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(TermApp::new(session, lock, protocol, spawn, session_spawn, shell, lang, cc)))
+            Ok(Box::new(TermApp::new(
+                session,
+                lock,
+                protocol,
+                spawn,
+                session_spawn,
+                shell,
+                lang,
+                cc,
+            )))
         }),
-
     )?;
     Ok(())
 }
@@ -151,16 +169,14 @@ impl Default for Palette {
     fn default() -> Self {
         // xterm defaults: 16 ANSI colors.
         const ANSI: [u32; 16] = [
-            0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
-            0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+            0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5,
+            0x7f7f7f, 0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
         ];
         Self {
             fg: Color32::from_rgb(0xd0, 0xd0, 0xd0),
             bg: Color32::from_rgb(0x10, 0x10, 0x10),
             cursor: Color32::from_rgb(0xd0, 0xd0, 0xd0),
-            ansi: ANSI.map(|c| {
-                Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-            }),
+            ansi: ANSI.map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)),
         }
     }
 }
@@ -180,6 +196,10 @@ enum MenuCommand {
     Zoom(f32),
     /// GUI Settings dialog (`Window.OpenSettings`).
     Settings,
+    /// Per-profile saved passwords (`Application.PasswordManager`).
+    PasswordManager,
+    /// Profiles dialog (`Application.SwitchProfile` / `Application.NewProfile`).
+    Profiles,
     ToggleSidebar,
     About,
     Quit,
@@ -230,6 +250,7 @@ enum SidebarMode {
     Explorer,
     Remote,
     History,
+    Passwords,
 }
 
 /// Which kind of session a saved entry starts (WindTerm-style protocol tabs).
@@ -278,7 +299,6 @@ impl SessionKind {
         }
     }
 }
-
 
 /// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
 struct Tab {
@@ -375,18 +395,48 @@ struct TermApp {
     pending_paste: Option<String>,
     /// GUI Settings dialog state (`Window.OpenSettings` / Ctrl+Shift+,).
     settings_open: bool,
+    /// Password manager dialog (`Application.PasswordManager`): open flag + add/edit form.
+    passwords_open: bool,
+    password_form: Option<PasswordForm>,
+    /// Saved passwords of the active profile, with plaintext for this run only.
+    passwords: Vec<StoredPassword>,
+    /// Tools -> Profile: profile list dialog + New Profile form.
+    profiles_open: bool,
+    profiles: Vec<String>,
+    new_profile: ProfileForm,
     /// Cached `user.config` values the GUI can edit; `settings_changed` applies them.
     settings: Settings,
     /// `(toggle, captured label)` while the dialog waits for a shortcut; `None` = not capturing.
     capture: Option<(Toggle, String)>,
     /// UI language (`application.language`); copied from `Settings` and changed live.
     lang: Lang,
+    /// False until the saved sessions/passwords are unsealed for the current unlock.
+    unlocked_loaded: bool,
+    /// False until the password manager has been read for this run (`passwords_dialog`).
+    passwords_loaded: bool,
 }
 
 /// UI string for the current language (kept short because it is used ~100 times).
 impl TermApp {
     fn tr(&self, key: L) -> &'static str {
         t(self.lang, key)
+    }
+
+    /// Master password of this run; empty while the profile is locked or has none set.
+    fn master(&self) -> &str {
+        self.lock.as_ref().map_or("", |lock| lock.master.as_str())
+    }
+
+    /// Encrypt a plaintext secret into `path` under this run's master password.
+    fn seal(&self, path: &str, plaintext: &str) -> Result<String, String> {
+        let master = self.master();
+        if master.is_empty() {
+            return Err(self.tr(L::ManagerNeedsMaster).to_owned());
+        }
+        self.profile
+            .save_secret(path, master, plaintext)
+            .map(|()| format!("{{cipher}}{path}"))
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -404,13 +454,37 @@ struct SessionForm {
     key: String,
     /// SSH only: also list the remote tree through SFTP (WindTerm-style).
     sftp: bool,
+    /// Name of the saved password to log in with; empty = manual `password`.
+    one_key: String,
+    error: Option<String>,
+}
+
+/// Add/edit dialog state for one password manager entry (`name` empty = new).
+#[derive(Default, Clone)]
+struct PasswordForm {
+    name: String,
+    user: String,
+    password: String,
+    error: Option<String>,
+}
+
+/// Profile dialog state: the New Profile form inside the Tools -> Profiles window.
+#[derive(Default, Clone)]
+struct ProfileForm {
+    name: String,
+    master: String,
+    /// Field-level error, cleared when the name is edited.
     error: Option<String>,
 }
 
 impl SessionForm {
     /// A new entry, defaulting to SSH (the common case), port 22 prefilled.
     fn new_ssh() -> Self {
-        Self { kind: "ssh".to_owned(), port: "22".to_owned(), ..Self::default() }
+        Self {
+            kind: "ssh".to_owned(),
+            port: "22".to_owned(),
+            ..Self::default()
+        }
     }
 
     /// Edit an existing entry; the password stays in the profile (never shown back).
@@ -421,10 +495,15 @@ impl SessionForm {
             label: session.label.clone(),
             host: session.target.clone(),
             user: session.user.clone(),
-            port: if session.port == 0 { String::new() } else { session.port.to_string() },
+            port: if session.port == 0 {
+                String::new()
+            } else {
+                session.port.to_string()
+            },
             password: String::new(),
             key: session.key.clone(),
             sftp: session.sftp,
+            one_key: session.one_key.clone(),
             error: None,
         }
     }
@@ -570,13 +649,17 @@ impl TermApp {
                     ui.menu_button(label, |ui| self.menu_items(ui, &entries, command));
                 }
                 // An entry without a mapped action shows disabled, never hidden.
-                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "commandPalette") => {
+                Item::Action { label, id }
+                    if id.is_empty() && is_command_bar(label, "commandPalette") =>
+                {
                     if ui.button(self.tr(L::CommandPaletteMenuItem)).clicked() {
                         ui.close();
                         *command = Some(MenuCommand::Palette);
                     }
                 }
-                Item::Action { label, id } if id.is_empty() && is_command_bar(label, "selectAll") => {
+                Item::Action { label, id }
+                    if id.is_empty() && is_command_bar(label, "selectAll") =>
+                {
                     if ui.button(self.tr(L::SelectAll)).clicked() {
                         ui.close();
                         *command = Some(MenuCommand::SelectAll);
@@ -626,6 +709,8 @@ impl TermApp {
             "Window.OpenSettings" | "Terminal.OpenDefaultSessionSettings" => {
                 Some(MenuCommand::Settings)
             }
+            "Application.PasswordManager" => Some(MenuCommand::PasswordManager),
+            "Application.SwitchProfile" | "Application.NewProfile" => Some(MenuCommand::Profiles),
             _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
                 Some(MenuCommand::FullScreen(self.fullscreen))
             }
@@ -654,24 +739,27 @@ impl TermApp {
                 self.fullscreen = !current;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
-            MenuCommand::Theme(name) => {
-                match Theme::load(&name) {
-                    Ok(theme) => {
-                        self.palette = Palette::from_theme(&theme);
-                        self.theme = theme;
-                    }
-                    Err(error) => {
-                        self.status_line = error;
-                        self.status_at = Instant::now();
-                    }
+            MenuCommand::Theme(name) => match Theme::load(&name) {
+                Ok(theme) => {
+                    self.palette = Palette::from_theme(&theme);
+                    self.theme = theme;
                 }
-            }
+                Err(error) => {
+                    self.status_line = error;
+                    self.status_at = Instant::now();
+                }
+            },
             MenuCommand::Palette => {
                 self.palette_open = true;
                 self.palette_query.clear();
             }
             MenuCommand::Zoom(factor) => self.set_zoom(ctx, factor),
             MenuCommand::Settings => self.settings_open = true,
+            MenuCommand::PasswordManager => self.passwords_open = true,
+            MenuCommand::Profiles => {
+                self.profiles = Profile::names();
+                self.profiles_open = true;
+            }
             MenuCommand::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             MenuCommand::SelectAll => {
                 let (rows, columns) = {
@@ -742,13 +830,15 @@ impl TermApp {
                 field.request_focus();
                 let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                 let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for (id, label) in &hits {
-                        if ui.button(format!("{label}  ({id})")).clicked() {
-                            chosen = Some(id.clone());
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for (id, label) in &hits {
+                            if ui.button(format!("{label}  ({id})")).clicked() {
+                                chosen = Some(id.clone());
+                            }
                         }
-                    }
-                });
+                    });
                 if escape {
                     self.palette_open = false;
                 }
@@ -761,7 +851,6 @@ impl TermApp {
             self.apply_command(self.pick_command(&id), ctx);
         }
     }
-
 
     /// About window: name + version + the project homepage link.
     fn about(&mut self, ctx: &egui::Context) {
@@ -787,6 +876,262 @@ impl TermApp {
         self.about_open = open && !escape;
     }
 
+    /// Password manager (`Application.PasswordManager`): saved logins for this profile.
+    fn passwords_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let mut open = self.passwords_open;
+        if !open {
+            return;
+        }
+        // First open reads the profile store; later edits work on the in-memory copy.
+        if !self.passwords_loaded {
+            self.passwords_loaded = true;
+            self.reload_passwords();
+        }
+        let mut edit: Option<PasswordForm> = None;
+        let mut remove: Option<String> = None;
+        let mut form = self.password_form.take();
+        let (mut form_save, mut form_cancel) = (false, false);
+        // Without a master password there is nowhere to seal the entries.
+        let locked = self.master().is_empty();
+
+        egui::Window::new(t(lang, L::PasswordManager))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} — {}",
+                    self.profile.name,
+                    t(lang, L::SavedPasswords)
+                ));
+                if locked {
+                    ui.weak(t(lang, L::ManagerNeedsMaster));
+                }
+                ui.separator();
+                if self.passwords.is_empty() {
+                    ui.weak(t(lang, L::PasswordsEmpty));
+                }
+                for entry in &self.passwords {
+                    ui.horizontal(|ui| {
+                        let name = if entry.user.is_empty() {
+                            entry.name.clone()
+                        } else {
+                            format!("{} ({})", entry.name, entry.user)
+                        };
+                        ui.label(name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!locked, egui::Button::new("🗑"))
+                                .on_hover_text(t(lang, L::DeletePassword))
+                                .clicked()
+                            {
+                                remove = Some(entry.name.clone());
+                            }
+                            if ui
+                                .add_enabled(!locked, egui::Button::new("✎"))
+                                .on_hover_text(t(lang, L::EditPassword))
+                                .clicked()
+                            {
+                                edit = Some(PasswordForm {
+                                    name: entry.name.clone(),
+                                    user: entry.user.clone(),
+                                    password: entry.password.clone(),
+                                    error: None,
+                                });
+                            }
+                        });
+                    });
+                }
+                ui.separator();
+                let add = if form.as_ref().is_some_and(|form| !form.name.is_empty()) {
+                    L::EditPassword
+                } else {
+                    L::NewPassword
+                };
+                if ui
+                    .add_enabled(!locked, egui::Button::new(t(lang, add)))
+                    .clicked()
+                {
+                    edit = Some(PasswordForm::default());
+                }
+                if let Some(form) = form.as_mut() {
+                    ui.separator();
+                    form_row(ui, t(lang, L::Name), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.name)
+                                .hint_text(t(lang, L::PasswordNameHint))
+                                .desired_width(240.0),
+                        );
+                    });
+                    form_row(ui, t(lang, L::User), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.user)
+                                .hint_text(t(lang, L::PasswordUserHint))
+                                .desired_width(240.0),
+                        );
+                    });
+                    form_row(ui, t(lang, L::Password), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.password)
+                                .password(true)
+                                .hint_text(t(lang, L::PasswordHint))
+                                .desired_width(240.0),
+                        );
+                    });
+                    if let Some(error) = &form.error {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    }
+                    ui.horizontal(|ui| {
+                        form_save = ui.button(t(lang, L::Save)).clicked();
+                        form_cancel = ui.button(t(lang, L::Cancel)).clicked();
+                    });
+                    form_cancel |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                }
+            });
+
+        if let Some(name) = remove {
+            // Sessions pointing at the removed entry fall back to their own password.
+            self.passwords.retain(|entry| entry.name != name);
+            if let Err(error) = self.save_passwords() {
+                self.show_status(&error);
+            }
+        }
+        if let Some(form) = edit {
+            self.password_form = Some(form);
+        }
+        if form_save {
+            if let Some(mut form) = self.password_form.take() {
+                match self.store_password(&mut form) {
+                    Ok(()) => self.reload_passwords(),
+                    Err(error) => {
+                        form.error = Some(error);
+                        self.password_form = Some(form);
+                    }
+                }
+            }
+        } else if !form_cancel && let Some(current) = self.password_form.take() {
+            self.password_form = Some(current);
+        }
+        self.passwords_open = open;
+    }
+
+    /// Validate + persist one password manager entry; the name is the key.
+    fn store_password(&mut self, form: &mut PasswordForm) -> Result<(), String> {
+        let name = form.name.trim().to_owned();
+        // The name is also the blob file name, so it must not escape the profile directory.
+        if !crate::session::store::valid_name(&name) {
+            return Err(self.tr(L::NameInvalid).to_owned());
+        }
+        let entry = StoredPassword {
+            name: name.clone(),
+            user: form.user.trim().to_owned(),
+            password: form.password.clone(),
+        };
+        match self.passwords.iter_mut().find(|other| other.name == name) {
+            Some(existing) => *existing = entry,
+            None => self.passwords.push(entry),
+        }
+        self.save_passwords()
+    }
+
+    /// Tools -> Profiles: list `~/.neoterm/profiles` and create a new one.
+    fn profiles_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let mut open = self.profiles_open;
+        if !open {
+            return;
+        }
+        let mut create = false;
+        let mut escape = false;
+        egui::Window::new(t(lang, L::Profiles))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{}: {}",
+                    t(lang, L::ProfileActive),
+                    self.profile.name
+                ));
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for name in &self.profiles {
+                            let label = if *name == self.profile.name {
+                                format!("{name} — {}", t(lang, L::ProfileActive))
+                            } else {
+                                name.clone()
+                            };
+                            ui.label(label);
+                        }
+                    });
+                ui.separator();
+                ui.strong(t(lang, L::NewProfile));
+                form_row(ui, t(lang, L::ProfileName), |ui| {
+                    let name = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_profile.name)
+                            .hint_text(t(lang, L::ProfileNameHint))
+                            .desired_width(200.0),
+                    );
+                    // Editing the name clears the "already exists" error.
+                    if name.changed() {
+                        self.new_profile.error = None;
+                    }
+                });
+                form_row(ui, t(lang, L::ProfileMasterPassword), |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_profile.master)
+                            .password(true)
+                            .hint_text(t(lang, L::ProfileMasterHint))
+                            .desired_width(200.0),
+                    );
+                });
+                if let Some(error) = &self.new_profile.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                create = ui.button(t(lang, L::NewProfile)).clicked();
+                escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            });
+        self.profiles_open = open && !escape;
+        if !create {
+            return;
+        }
+        match self.create_profile() {
+            // A new profile becomes active on the next start (`NEOTERM_PROFILE`); say so.
+            Ok(message) => self.show_status(&message),
+            Err(error) => self.new_profile.error = Some(error),
+        }
+    }
+
+    /// Create the profile described by `new_profile` and refresh the list.
+    fn create_profile(&mut self) -> Result<String, String> {
+        let lang = self.lang;
+        let name = self.new_profile.name.trim().to_owned();
+        if !crate::session::store::valid_name(&name) {
+            return Err(t(lang, L::NameInvalid).to_owned());
+        }
+        if Profile::names().iter().any(|other| other == &name) {
+            return Err(t(lang, L::ProfileNameTaken).to_owned());
+        }
+        let profile = Profile::open(name.clone());
+        profile
+            .create()
+            .map_err(|error| format!("{}{error}", t(lang, L::ProfileCreateFailed)))?;
+        // An empty master password leaves the profile unlocked, so nothing needs sealing yet.
+        if !self.new_profile.master.is_empty() {
+            profile
+                .set_master_password(&self.new_profile.master)
+                .map_err(|error| format!("{}{error}", t(lang, L::ProfileCreateFailed)))?;
+        }
+        self.profiles = Profile::names();
+        self.new_profile = ProfileForm::default();
+        Ok(t(lang, L::ProfileCreated).replace("{}", &name))
+    }
+
     /// GUI Settings (`Window.OpenSettings`): every option this app actually honours.
     fn settings_dialog(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
@@ -806,9 +1151,12 @@ impl TermApp {
         if capture.is_some() {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|event| match event {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        Some((*key, *modifiers))
-                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
                     _ => None,
                 })
             });
@@ -836,9 +1184,10 @@ impl TermApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
-                egui::Grid::new("settings-values").num_columns(2).spacing([12.0, 6.0]).show(
-                    ui,
-                    |ui| {
+                egui::Grid::new("settings-values")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
                         settings_row(ui, t(lang, L::FontSize), false, |ui| {
                             changed |= ui
                                 .add(egui::Slider::new(
@@ -867,7 +1216,10 @@ impl TermApp {
                         });
                         settings_row(ui, t(lang, L::WheelLines), false, |ui| {
                             changed |= ui
-                                .add(egui::Slider::new(&mut self.settings.wheel_lines, 1.0..=20.0))
+                                .add(egui::Slider::new(
+                                    &mut self.settings.wheel_lines,
+                                    1.0..=20.0,
+                                ))
                                 .changed();
                         });
                         settings_row(ui, t(lang, L::Relock), false, |ui| {
@@ -893,9 +1245,11 @@ impl TermApp {
                         settings_row(ui, t(lang, L::WorkingDirectory), false, |ui| {
                             changed |= ui
                                 .add(
-                                    egui::TextEdit::singleline(&mut self.settings.working_directory)
-                                        .hint_text("~")
-                                        .desired_width(240.0),
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings.working_directory,
+                                    )
+                                    .hint_text("~")
+                                    .desired_width(240.0),
                                 )
                                 .changed();
                         });
@@ -913,14 +1267,14 @@ impl TermApp {
                                 changed = true;
                             }
                         });
-                    },
-                );
+                    });
                 ui.separator();
                 let lang = self.lang;
                 ui.label(egui::RichText::new(t(lang, L::Behaviour)).strong());
-                egui::Grid::new("settings-toggles").num_columns(3).spacing([12.0, 6.0]).show(
-                    ui,
-                    |ui| {
+                egui::Grid::new("settings-toggles")
+                    .num_columns(3)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
                         for toggle in Toggle::all() {
                             let mut on = self.settings.get(toggle);
                             if ui.checkbox(&mut on, t(lang, toggle.label_key())).changed() {
@@ -928,8 +1282,12 @@ impl TermApp {
                                 changed = true;
                             }
                             let waiting = capture.as_ref().is_some_and(|(t, _)| *t == toggle);
-                            let bound =
-                                self.settings.bindings.get(&toggle).cloned().unwrap_or_default();
+                            let bound = self
+                                .settings
+                                .bindings
+                                .get(&toggle)
+                                .cloned()
+                                .unwrap_or_default();
                             let shown = if waiting {
                                 t(lang, L::CaptureKey).to_owned()
                             } else if bound.is_empty() {
@@ -949,8 +1307,7 @@ impl TermApp {
                             });
                             ui.end_row();
                         }
-                    },
-                );
+                    });
                 ui.label(
                     egui::RichText::new(format!(
                         "{} {}\n{}",
@@ -982,8 +1339,7 @@ impl TermApp {
             match self.settings.write(&self.profile) {
                 Ok(()) => self.show_status(self.tr(L::SaveSettings)),
                 Err(error) => {
-                    let message =
-                        format!("{}{error}", self.tr(L::SaveSettingsFailed));
+                    let message = format!("{}{error}", self.tr(L::SaveSettingsFailed));
                     self.show_status(&message);
                 }
             }
@@ -1003,9 +1359,7 @@ impl TermApp {
         if text.is_empty() {
             return;
         }
-        if self.settings.paste_dialog
-            && mode.contains(TermMode::ALT_SCREEN)
-            && text.contains('\n')
+        if self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN) && text.contains('\n')
         {
             self.pending_paste = Some(text.to_owned());
             return;
@@ -1027,7 +1381,9 @@ impl TermApp {
             .default_width(420.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(t(lang, L::PasteAltScreen).replace("{}", &text.lines().count().to_string()));
+                ui.label(
+                    t(lang, L::PasteAltScreen).replace("{}", &text.lines().count().to_string()),
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut text.as_str())
                         .desired_rows(4)
@@ -1064,7 +1420,11 @@ impl TermApp {
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         egui::TopBottomPanel::top("tabs")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
+                    .inner_margin(2.0),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // MobaXterm-style toolbar toggle for the sidebar.
@@ -1114,7 +1474,11 @@ impl TermApp {
             return;
         }
         egui::TopBottomPanel::bottom("statusbar")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(2.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
+                    .inner_margin(2.0),
+            )
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
             });
@@ -1132,15 +1496,36 @@ impl TermApp {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        self.rail_button(ui, SidebarMode::Sessions, "🗂", t(lang, L::SidebarModeSessions));
-                        self.rail_button(ui, SidebarMode::Explorer, "📁", t(lang, L::SidebarModeExplorer));
+                        self.rail_button(
+                            ui,
+                            SidebarMode::Sessions,
+                            "🗂",
+                            t(lang, L::SidebarModeSessions),
+                        );
+                        self.rail_button(
+                            ui,
+                            SidebarMode::Explorer,
+                            "📁",
+                            t(lang, L::SidebarModeExplorer),
+                        );
                         let remote_tip = if self.has_remote() {
                             t(lang, L::RemoteFilesTip)
                         } else {
                             t(lang, L::RemoteFilesDisabledTip)
                         };
                         self.rail_button(ui, SidebarMode::Remote, "🛰", remote_tip);
-                        self.rail_button(ui, SidebarMode::History, "🕘", t(lang, L::SidebarModeHistory));
+                        self.rail_button(
+                            ui,
+                            SidebarMode::History,
+                            "🕘",
+                            t(lang, L::SidebarModeHistory),
+                        );
+                        self.rail_button(
+                            ui,
+                            SidebarMode::Passwords,
+                            "🔑",
+                            t(lang, L::PasswordManager),
+                        );
                     });
                     ui.separator();
                     ui.vertical(|ui| {
@@ -1148,6 +1533,7 @@ impl TermApp {
                         match self.sidebar_mode {
                             SidebarMode::Sessions => self.ui_sessions(ui),
                             SidebarMode::Explorer => self.ui_explorer(ui),
+                            SidebarMode::Passwords => self.ui_passwords(ui),
                             SidebarMode::Remote => self.ui_remote(ui),
                             SidebarMode::History => self.ui_history(ui),
                         }
@@ -1159,7 +1545,11 @@ impl TermApp {
     /// One rail icon; the active pane is highlighted.
     fn rail_button(&mut self, ui: &mut egui::Ui, mode: SidebarMode, icon: &str, tip: &str) {
         let active = self.sidebar_mode == mode;
-        if ui.add(egui::Button::new(icon).selected(active)).on_hover_text(tip).clicked() {
+        if ui
+            .add(egui::Button::new(icon).selected(active))
+            .on_hover_text(tip)
+            .clicked()
+        {
             self.sidebar_mode = mode;
         }
     }
@@ -1194,10 +1584,7 @@ impl TermApp {
                 } else {
                     format!(
                         "{} — {}:{} [{}]",
-                        session.label,
-                        session.target,
-                        session.port,
-                        session.protocol
+                        session.label, session.target, session.port, session.protocol
                     )
                 };
                 ui.horizontal(|ui| {
@@ -1206,10 +1593,18 @@ impl TermApp {
                     if ui.button(label).on_hover_text(tip).clicked() {
                         connect = Some(session.clone());
                     }
-                    if ui.small_button("✎").on_hover_text(t(lang, L::Edit)).clicked() {
+                    if ui
+                        .small_button("✎")
+                        .on_hover_text(t(lang, L::Edit))
+                        .clicked()
+                    {
                         edit = Some(session.clone());
                     }
-                    if ui.small_button("🗑").on_hover_text(t(lang, L::Delete)).clicked() {
+                    if ui
+                        .small_button("🗑")
+                        .on_hover_text(t(lang, L::Delete))
+                        .clicked()
+                    {
                         remove = Some(session.uuid.clone());
                     }
                 });
@@ -1244,7 +1639,11 @@ impl TermApp {
         let mut navigate: Option<Option<String>> = None;
         let lang = self.lang;
         ui.horizontal(|ui| {
-            if ui.small_button("⬆").on_hover_text(t(lang, L::ExplorerParentTip)).clicked() {
+            if ui
+                .small_button("⬆")
+                .on_hover_text(t(lang, L::ExplorerParentTip))
+                .clicked()
+            {
                 navigate = Some(
                     std::path::Path::new(&self.explorer_path)
                         .parent()
@@ -1266,7 +1665,10 @@ impl TermApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, is_dir) in &self.explorer_entries {
                 let icon = if *is_dir { "📁" } else { "📄" };
-                if ui.selectable_label(false, format!("{icon} {name}")).clicked() {
+                if ui
+                    .selectable_label(false, format!("{icon} {name}"))
+                    .clicked()
+                {
                     action = Some((name.clone(), *is_dir));
                 }
             }
@@ -1294,7 +1696,9 @@ impl TermApp {
 
     /// Whether the active tab carries an SFTP pane (drives the sidebar `Remote` icon).
     fn has_remote(&self) -> bool {
-        self.tabs.get(self.active).is_some_and(|tab| tab.remote.is_some())
+        self.tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.remote.is_some())
     }
 
     /// Opens the New Session dialog; shared by the sidebar, the toolbar and the menu.
@@ -1308,10 +1712,33 @@ impl TermApp {
             self.show_status(self.tr(L::SessionsUnavailable));
             return;
         };
+        // A saved password (`oneKey`) is unsealed here: only the UI knows the master password.
+        let mut session = session.clone();
+        if !session.one_key.is_empty() {
+            let master = self.master().to_owned();
+            match self
+                .profile
+                .password_for(&session, &self.passwords, &master)
+            {
+                Some(password) if !password.is_empty() => session.password = password,
+                _ => {
+                    let name = session.one_key.clone();
+                    self.show_status(&format!(
+                        "{} \"{name}\" ({})",
+                        t(self.lang, L::PasswordEntryMissing),
+                        session.label
+                    ));
+                    return;
+                }
+            }
+        }
         // A local Shell starts in the active tab's directory, same as Ctrl+Shift+T.
-        let cwd =
-            if session.protocol == SessionKind::Shell.id() { self.active_cwd() } else { None };
-        match session_spawn(session, cwd) {
+        let cwd = if session.protocol == SessionKind::Shell.id() {
+            self.active_cwd()
+        } else {
+            None
+        };
+        match session_spawn(&session, cwd) {
             Ok(opened) => {
                 let title = session.label.clone();
                 self.tabs.push(Tab::new(opened.session, opened.sftp, title));
@@ -1327,7 +1754,9 @@ impl TermApp {
         ctx.set_zoom_factor(self.zoom);
         // One decimal only, so the JSON stays readable (f32 -> f64 would print 1.399999976158142).
         let stored: f64 = format!("{:.1}", self.zoom).parse().unwrap_or(1.0);
-        let _ = self.profile.set_config_value("text.zoomFactor", serde_json::json!(stored));
+        let _ = self
+            .profile
+            .set_config_value("text.zoomFactor", serde_json::json!(stored));
     }
 
     /// Put a message on the status line; an error lingers (see `ERROR_LINGER`).
@@ -1347,7 +1776,11 @@ impl TermApp {
         let mut save = false;
         let mut cancel = false;
         let lang = self.lang;
-        let title = if form.uuid.is_empty() { L::NewSessionTitle } else { L::EditSessionTitle };
+        let title = if form.uuid.is_empty() {
+            L::NewSessionTitle
+        } else {
+            L::EditSessionTitle
+        };
         egui::Window::new(t(lang, title))
             .collapsible(false)
             .resizable(false)
@@ -1358,75 +1791,114 @@ impl TermApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     for kind in SessionKind::all() {
-                        if ui.selectable_label(form.kind() == kind, kind.name()).clicked() {
+                        if ui
+                            .selectable_label(form.kind() == kind, kind.name())
+                            .clicked()
+                        {
                             form.set_kind(kind);
                         }
                     }
                 });
                 ui.separator();
-                egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
-                    ui.set_min_width(400.0);
-                    let kind = form.kind();
-                    if kind == SessionKind::Shell {
-                        ui.label(t(lang, L::LocalShellNote));
-                        ui.weak(t(lang, L::LocalShellCwdNote));
-                    }
-                    if kind != SessionKind::Shell {
-                        form_row(ui, t(lang, L::Host), |ui| {
+                egui::Frame::group(ui.style())
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(400.0);
+                        let kind = form.kind();
+                        if kind == SessionKind::Shell {
+                            ui.label(t(lang, L::LocalShellNote));
+                            ui.weak(t(lang, L::LocalShellCwdNote));
+                        }
+                        if kind != SessionKind::Shell {
+                            form_row(ui, t(lang, L::Host), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.host)
+                                        .hint_text("hostname / IP")
+                                        .desired_width(240.0),
+                                );
+                            });
+                            form_row(ui, t(lang, L::Port), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.port).desired_width(80.0),
+                                );
+                            });
+                        }
+                        if kind == SessionKind::Ssh {
+                            form_row(ui, t(lang, L::User), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.user)
+                                        .hint_text("user")
+                                        .desired_width(240.0),
+                                );
+                            });
+                            form_row(ui, t(lang, L::UseSavedPassword), |ui| {
+                                let names: Vec<String> = self
+                                    .passwords
+                                    .iter()
+                                    .map(|entry| entry.name.clone())
+                                    .collect();
+                                let selected = if form.one_key.is_empty() {
+                                    t(lang, L::NoSavedPassword).to_owned()
+                                } else {
+                                    form.one_key.clone()
+                                };
+                                egui::ComboBox::from_id_salt("session-saved-password")
+                                    .selected_text(selected)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut form.one_key,
+                                            String::new(),
+                                            t(lang, L::NoSavedPassword),
+                                        );
+                                        for name in names {
+                                            ui.selectable_value(
+                                                &mut form.one_key,
+                                                name.clone(),
+                                                name,
+                                            );
+                                        }
+                                    });
+                            });
+                            if form.one_key.is_empty() {
+                                form_row(ui, t(lang, L::Password), |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut form.password)
+                                            .password(true)
+                                            .hint_text(t(lang, L::PasswordHint))
+                                            .desired_width(240.0),
+                                    );
+                                });
+                            } else {
+                                form_row(ui, t(lang, L::Password), |ui| {
+                                    ui.weak(t(lang, L::ManagerUnlocked));
+                                });
+                            }
+                            form_row(ui, t(lang, L::KeyFile), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.key)
+                                        .hint_text(t(lang, L::KeyFileHint))
+                                        .desired_width(240.0),
+                                );
+                            });
+                        }
+                        form_row(ui, t(lang, L::Label), |ui| {
+                            let hint = if form.host.trim().is_empty() {
+                                t(lang, L::SessionNameHint).to_owned()
+                            } else {
+                                form.host.clone()
+                            };
                             ui.add(
-                                egui::TextEdit::singleline(&mut form.host)
-                                    .hint_text("hostname / IP")
+                                egui::TextEdit::singleline(&mut form.label)
+                                    .hint_text(hint)
                                     .desired_width(240.0),
                             );
                         });
-                        form_row(ui, t(lang, L::Port), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.port).desired_width(80.0),
-                            );
-                        });
-                    }
-                    if kind == SessionKind::Ssh {
-                        form_row(ui, t(lang, L::User), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.user)
-                                    .hint_text("user")
-                                    .desired_width(240.0),
-                            );
-                        });
-                        form_row(ui, t(lang, L::Password), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.password)
-                                    .password(true)
-                                    .hint_text(t(lang, L::PasswordHint))
-                                    .desired_width(240.0),
-                            );
-                        });
-                        form_row(ui, t(lang, L::KeyFile), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.key)
-                                    .hint_text(t(lang, L::KeyFileHint))
-                                    .desired_width(240.0),
-                            );
-                        });
-                    }
-                    form_row(ui, t(lang, L::Label), |ui| {
-                        let hint = if form.host.trim().is_empty() {
-                            t(lang, L::SessionNameHint).to_owned()
-                        } else {
-                            form.host.clone()
-                        };
-                        ui.add(
-                            egui::TextEdit::singleline(&mut form.label)
-                                .hint_text(hint)
-                                .desired_width(240.0),
-                        );
+                        if kind == SessionKind::Ssh {
+                            ui.separator();
+                            ui.checkbox(&mut form.sftp, t(lang, L::SftpBrowse));
+                            ui.weak(t(lang, L::SftpBrowseNote));
+                        }
                     });
-                    if kind == SessionKind::Ssh {
-                        ui.separator();
-                        ui.checkbox(&mut form.sftp, t(lang, L::SftpBrowse));
-                        ui.weak(t(lang, L::SftpBrowseNote));
-                    }
-                });
                 if let Some(error) = &form.error {
                     ui.colored_label(Color32::LIGHT_RED, error);
                 }
@@ -1452,7 +1924,11 @@ impl TermApp {
                 self.session_form = Some(form);
             } else {
                 self.reload_sessions();
-                if self.pending_password.as_ref().is_some_and(|p| p.uuid == form.uuid) {
+                if self
+                    .pending_password
+                    .as_ref()
+                    .is_some_and(|p| p.uuid == form.uuid)
+                {
                     self.show_status(
                         "password sesi ini hanya untuk sesi sekarang; set master password \
                          (neoterm --profile --master-password P) agar disimpan terenkripsi",
@@ -1494,24 +1970,35 @@ impl TermApp {
             port: if kind == SessionKind::Shell {
                 0
             } else {
-                form.port.trim().parse().unwrap_or_else(|_| kind.default_port())
+                form.port
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| kind.default_port())
             },
             user: form.user.trim().to_owned(),
             term: "xterm-256color".to_owned(),
             key: form.key.trim().to_owned(),
             sftp: form.sftp && kind == SessionKind::Ssh,
-            password: form.password.clone(),
+            password: String::new(),
+            // Only SSH carries credentials; the name points at `terminal/onekeys.config`.
+            one_key: if kind == SessionKind::Ssh {
+                form.one_key.trim().to_owned()
+            } else {
+                String::new()
+            },
             ..Default::default()
         };
-        // Unsealed password is kept in memory only, never written to JSON.
-        if !session.password.is_empty() {
-            if let Ok(key) = std::env::var("NEOTERM_MASTER_PASSWORD") {
-                self.profile
-                    .seal_secrets(std::slice::from_mut(&mut session), &key)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                self.pending_password = Some(session.clone());
-                session.password.clear();
+        // A saved password replaces the manual field; a manual one is sealed right away.
+        if session.one_key.is_empty() && !form.password.is_empty() {
+            let path = session.secret_path();
+            match self.seal(&path, &form.password) {
+                Ok(stored) => session.password = stored,
+                Err(_) => {
+                    // No master password yet: keep it for this run, never write it to JSON.
+                    let mut pending = session.clone();
+                    pending.password = form.password.clone();
+                    self.pending_password = Some(pending);
+                }
             }
         }
 
@@ -1531,7 +2018,70 @@ impl TermApp {
             }
             None => self.sessions.push(session),
         }
-        self.profile.save_sessions(&self.sessions).map_err(|error| error.to_string())
+        self.profile
+            .save_sessions(&self.sessions)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Password manager pane inside the sidebar (same actions as the dialog, minus the form).
+    fn ui_passwords(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        if !self.passwords_loaded {
+            self.passwords_loaded = true;
+            self.reload_passwords();
+        }
+        let locked = self.master().is_empty();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(t(lang, L::SavedPasswords)).strong());
+            if ui.add_enabled(!locked, egui::Button::new("＋")).clicked() {
+                self.passwords_open = true;
+            }
+        });
+        if locked {
+            ui.weak(t(lang, L::ManagerNeedsMaster));
+        }
+        ui.separator();
+        if self.passwords.is_empty() {
+            ui.weak(t(lang, L::PasswordsEmpty));
+        }
+        let mut remove = None;
+        // Cloned so the loop can set `password_form` (borrowing `self.passwords` would not allow it).
+        let entries = self.passwords.clone();
+        for entry in &entries {
+            ui.horizontal(|ui| {
+                let name = if entry.user.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{} ({})", entry.name, entry.user)
+                };
+                if ui
+                    .add_enabled(!locked, egui::Button::new(name))
+                    .on_hover_text(t(lang, L::EditPassword))
+                    .clicked()
+                {
+                    self.password_form = Some(PasswordForm {
+                        name: entry.name.clone(),
+                        user: entry.user.clone(),
+                        password: entry.password.clone(),
+                        error: None,
+                    });
+                    self.passwords_open = true;
+                }
+                if ui
+                    .add_enabled(!locked, egui::Button::new("🗑"))
+                    .on_hover_text(t(lang, L::DeletePassword))
+                    .clicked()
+                {
+                    remove = Some(entry.name.clone());
+                }
+            });
+        }
+        if let Some(name) = remove {
+            self.passwords.retain(|entry| entry.name != name);
+            if let Err(error) = self.save_passwords() {
+                self.show_status(&error);
+            }
+        }
     }
 
     /// Remote pane: list `path` over SFTP for the active tab (no-op for local tabs).
@@ -1545,8 +2095,10 @@ impl TermApp {
         };
         match client.list(&tab.remote_path) {
             Ok(entries) => {
-                tab.remote_entries =
-                    entries.into_iter().map(|entry| (entry.name, entry.dir, entry.size)).collect();
+                tab.remote_entries = entries
+                    .into_iter()
+                    .map(|entry| (entry.name, entry.dir, entry.size))
+                    .collect();
                 tab.remote_error = None;
             }
             Err(error) => tab.remote_error = Some(error.to_string()),
@@ -1567,13 +2119,22 @@ impl TermApp {
         let lang = self.lang;
         let mut navigate: Option<String> = None;
         ui.horizontal(|ui| {
-            if ui.small_button("⬆").on_hover_text(self.tr(L::ExplorerParentTip)).clicked() {
+            if ui
+                .small_button("⬆")
+                .on_hover_text(self.tr(L::ExplorerParentTip))
+                .clicked()
+            {
                 let path = self.tabs[self.active].remote_path.clone();
                 navigate = crate::sftp::parent_of(&path);
             }
             let path = self.tabs[self.active].remote_path.clone();
-            ui.label(egui::RichText::new(short_path(&path)).strong()).on_hover_text(&path);
-            if ui.small_button("⟳").on_hover_text(t(lang, L::Refresh)).clicked() {
+            ui.label(egui::RichText::new(short_path(&path)).strong())
+                .on_hover_text(&path);
+            if ui
+                .small_button("⟳")
+                .on_hover_text(t(lang, L::Refresh))
+                .clicked()
+            {
                 self.refresh_remote();
             }
         });
@@ -1583,21 +2144,27 @@ impl TermApp {
 
         let mut action = None;
         let entries = self.tabs[self.active].remote_entries.clone();
-        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            for (name, is_dir, size) in &entries {
-                let text = if *is_dir {
-                    format!("📁 {name}")
-                } else {
-                    format!("📄 {name}  {}", human_size(*size))
-                };
-                if ui.selectable_label(false, text).on_hover_text(name).clicked() {
-                    action = Some((name.clone(), *is_dir));
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                for (name, is_dir, size) in &entries {
+                    let text = if *is_dir {
+                        format!("📁 {name}")
+                    } else {
+                        format!("📄 {name}  {}", human_size(*size))
+                    };
+                    if ui
+                        .selectable_label(false, text)
+                        .on_hover_text(name)
+                        .clicked()
+                    {
+                        action = Some((name.clone(), *is_dir));
+                    }
                 }
-            }
-            if entries.is_empty() {
-                ui.weak(t(lang, L::RemoteListingEmpty));
-            }
-        });
+                if entries.is_empty() {
+                    ui.weak(t(lang, L::RemoteListingEmpty));
+                }
+            });
 
         let root = self.tabs[self.active].remote_path.clone();
         if let Some((name, is_dir)) = action {
@@ -1643,11 +2210,11 @@ impl TermApp {
         }
     }
 
-
     fn ui_history(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         ui.add(
-            egui::TextEdit::singleline(&mut self.history_query).hint_text(t(lang, L::FilterHistory)),
+            egui::TextEdit::singleline(&mut self.history_query)
+                .hint_text(t(lang, L::FilterHistory)),
         );
         let query = self.history_query.to_lowercase();
         let mut to_send = None;
@@ -1668,9 +2235,10 @@ impl TermApp {
     }
 
     fn reload_sessions(&mut self) {
+        let master = self.master().to_owned();
         if let Ok(mut sessions) = self.profile.load_sessions() {
             // Unseal password markers when the master password is available.
-            if let Ok(master) = std::env::var("NEOTERM_MASTER_PASSWORD") {
+            if !master.is_empty() {
                 self.profile.unseal_secrets(&mut sessions, &master);
             }
             // Reinject the password the form could not seal (this run only).
@@ -1682,6 +2250,33 @@ impl TermApp {
             }
             self.sessions = sessions;
         }
+    }
+
+    /// Read the profile's password manager; entries stay sealed until the master is known.
+    fn reload_passwords(&mut self) {
+        let master = self.master().to_owned();
+        let Ok(mut passwords) = self.profile.load_passwords() else {
+            return;
+        };
+        if !master.is_empty() {
+            self.profile.unseal_passwords(&mut passwords, &master);
+        }
+        self.passwords = passwords;
+    }
+
+    /// Persist the password manager: seal everything that is still plaintext.
+    fn save_passwords(&mut self) -> Result<(), String> {
+        let mut entries = std::mem::take(&mut self.passwords);
+        if let Err(error) = self.profile.seal_passwords(&mut entries, self.master()) {
+            self.passwords = entries;
+            return Err(error.to_string());
+        }
+        let result = self
+            .profile
+            .save_passwords(&entries)
+            .map_err(|error| error.to_string());
+        self.passwords = entries;
+        result
     }
 
     fn load_history(&mut self) {
@@ -1724,16 +2319,14 @@ impl TermApp {
                         )
                     })
                     .collect();
-                self.explorer_entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                self.explorer_entries
+                    .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                 self.explorer_error = None;
             }
             Err(err) => self.explorer_error = Some(err.to_string()),
         }
     }
-
-
 }
-
 
 /// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Shift+Tab).
 fn wrap_tab(active: usize, step: isize, count: usize) -> usize {
@@ -1750,7 +2343,11 @@ fn form_row(ui: &mut egui::Ui, label: &str, field: impl FnOnce(&mut egui::Ui)) {
 
 /// Explorer breadcrumb: keep the last two path components, prefix with `…`.
 fn short_path(path: &str) -> String {
-    let mut parts: Vec<&str> = path.trim_end_matches('/').rsplit('/').filter(|p| !p.is_empty()).collect();
+    let mut parts: Vec<&str> = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .filter(|p| !p.is_empty())
+        .collect();
     parts.truncate(2);
     let tail: Vec<&str> = parts.into_iter().rev().collect();
     if tail.is_empty() {
@@ -1923,7 +2520,6 @@ const DEFAULT_BINDINGS: &[(Toggle, &str)] = &[
     (Toggle::Sidebar, DEFAULT_SIDEBAR_BINDING),
 ];
 
-
 const FONT_MIN: f32 = 6.0;
 const FONT_MAX: f32 = 48.0;
 const DEFAULT_FONT_SIZE: f32 = 14.0;
@@ -1945,7 +2541,12 @@ const DEFAULT_BINDING_KEY: Key = Key::Escape;
 
 impl Binding {
     fn new(key: Key, modifiers: Modifiers) -> Self {
-        Self { key, ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt }
+        Self {
+            key,
+            ctrl: modifiers.ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+        }
     }
 
     /// `Ctrl+Shift+B`; empty for an unmodified placeholder so it is not shown.
@@ -1954,7 +2555,11 @@ impl Binding {
             return String::new();
         }
         let mut parts = Vec::new();
-        for (on, name) in [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")] {
+        for (on, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+        ] {
             if on {
                 parts.push(name.to_owned());
             }
@@ -2020,10 +2625,17 @@ impl Settings {
         let config = profile.config_map();
         let number = |key: &str| config.get(key).and_then(serde_json::Value::as_f64);
         let text = |key: &str| {
-            config.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
         };
         let flag = |key: &str, default: bool| {
-            config.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default)
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default)
         };
         let bindings = Toggle::all()
             .into_iter()
@@ -2067,7 +2679,10 @@ impl Settings {
             shell_program: text("shell.target"),
             working_directory: text("process.workingDirectory"),
             // `application.language` wins; without it the locale (and `NEOTERM_LANG`) decides.
-            lang: match config.get("application.language").and_then(serde_json::Value::as_str) {
+            lang: match config
+                .get("application.language")
+                .and_then(serde_json::Value::as_str)
+            {
                 Some(code) if !code.is_empty() => Lang::from_id(code),
                 _ => std::env::var("NEOTERM_LANG")
                     .ok()
@@ -2109,15 +2724,25 @@ impl Settings {
     pub fn write(&self, profile: &Profile) -> Result<(), String> {
         let mut config = profile.config_map();
         // f32 -> f64 prints 1.399999976158142; keep the JSON readable.
-        let tidy = |value: f32| -> f64 { format!("{value:.1}").parse().unwrap_or(f64::from(value)) };
+        let tidy =
+            |value: f32| -> f64 { format!("{value:.1}").parse().unwrap_or(f64::from(value)) };
         for (key, value) in [
             ("text.fontSize", serde_json::json!(tidy(self.font_size))),
             ("text.fontFamily1", serde_json::json!(self.font_family)),
             ("window.scrollbackLimit", serde_json::json!(self.scrollback)),
-            ("window.mouseWheelScrollLines", serde_json::json!(tidy(self.wheel_lines))),
-            ("application.lockScreenTimeout", serde_json::json!(tidy(self.relock_idle))),
+            (
+                "window.mouseWheelScrollLines",
+                serde_json::json!(tidy(self.wheel_lines)),
+            ),
+            (
+                "application.lockScreenTimeout",
+                serde_json::json!(tidy(self.relock_idle)),
+            ),
             ("shell.target", serde_json::json!(self.shell_program)),
-            ("process.workingDirectory", serde_json::json!(self.working_directory)),
+            (
+                "process.workingDirectory",
+                serde_json::json!(self.working_directory),
+            ),
             ("application.language", serde_json::json!(self.lang.id())),
         ] {
             config.insert(key.to_owned(), value);
@@ -2128,7 +2753,9 @@ impl Settings {
             let label = self.bindings.get(&toggle).cloned().unwrap_or_default();
             config.insert(toggle.binding_key(), serde_json::json!(label));
         }
-        profile.set_config_map(&config).map_err(|error| error.to_string())
+        profile
+            .set_config_map(&config)
+            .map_err(|error| error.to_string())
     }
 
     /// The shell a new tab runs; empty = the login shell (`$SHELL`).
@@ -2152,10 +2779,13 @@ impl Settings {
         }
         let home = std::env::var("HOME").unwrap_or_default();
         let tail = path.trim_start_matches('~').trim_start_matches('/');
-        Some(if tail.is_empty() { home } else { format!("{}/{tail}", home.trim_end_matches('/')) })
+        Some(if tail.is_empty() {
+            home
+        } else {
+            format!("{}/{tail}", home.trim_end_matches('/'))
+        })
     }
 }
-
 
 impl TermApp {
     /// See `run`: the spawn/CLI options are passed straight through from the CLI.
@@ -2171,13 +2801,15 @@ impl TermApp {
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        // Theme: `NEOTERM_THEME=<name>` picks `~/.wind/themes/<name>.theme`.
+        // Theme: `NEOTERM_THEME=<name>` picks `~/.neoterm/themes/<name>.theme`.
         let theme = match std::env::var("NEOTERM_THEME") {
             Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
                 eprintln!("neoterm: {error}; pakai tema terbundel");
                 Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
             }),
-            Err(_) => Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}")),
+            Err(_) => {
+                Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
+            }
         };
         let profile = Profile::open(
             std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
@@ -2261,10 +2893,14 @@ impl TermApp {
             lock,
             sidebar_open: settings.sidebar,
             lang: settings.lang,
-            sidebar_mode: match std::env::var("NEOTERM_SIDEBAR_MODE").unwrap_or_default().as_str() {
+            sidebar_mode: match std::env::var("NEOTERM_SIDEBAR_MODE")
+                .unwrap_or_default()
+                .as_str()
+            {
                 "explorer" => SidebarMode::Explorer,
                 "remote" => SidebarMode::Remote,
                 "history" => SidebarMode::History,
+                "passwords" => SidebarMode::Passwords,
                 _ => SidebarMode::Sessions,
             },
             profile,
@@ -2288,6 +2924,14 @@ impl TermApp {
             settings,
             settings_open: open_settings,
             capture: None,
+            passwords_open: std::env::var("NEOTERM_PASSWORDS_DIALOG").is_ok(),
+            password_form: None,
+            passwords: Vec::new(),
+            profiles_open: false,
+            profiles: Vec::new(),
+            new_profile: ProfileForm::default(),
+            unlocked_loaded: false,
+            passwords_loaded: false,
         };
         app.refresh_status();
         app.reload_sessions();
@@ -2309,6 +2953,10 @@ impl TermApp {
         if std::env::var("NEOTERM_SESSION_FORM").is_ok() {
             app.open_new_session_form();
         }
+        // `NEOTERM_PROFILES_DIALOG=1`: open Tools -> Profiles at startup (used for snapshots).
+        if std::env::var("NEOTERM_PROFILES_DIALOG").is_ok() {
+            app.apply_command(MenuCommand::Profiles, &cc.egui_ctx);
+        }
         app
     }
 
@@ -2321,7 +2969,10 @@ impl TermApp {
         self.idle = Duration::from_secs_f32(self.settings.relock_idle);
         self.sidebar_open = self.settings.sidebar;
         for tab in &self.tabs {
-            tab.screen.lock().unwrap().set_history(self.settings.scrollback);
+            tab.screen
+                .lock()
+                .unwrap()
+                .set_history(self.settings.scrollback);
         }
         // egui's own text cursor blink; the terminal cursor blinks from `settings.caret_blink`.
         ctx.style_mut(|style| style.visuals.text_cursor.blink = self.settings.caret_blink);
@@ -2335,6 +2986,8 @@ impl TermApp {
             || self.find_open
             || self.session_form.is_some()
             || self.about_open
+            || self.passwords_open
+            || self.profiles_open
         {
             return;
         }
@@ -2346,7 +2999,15 @@ impl TermApp {
                 continue;
             };
             let pressed = ctx.input_mut(|i| {
-                i.consume_key(Modifiers { ctrl: binding.ctrl, shift: binding.shift, alt: binding.alt, ..Modifiers::NONE }, binding.key)
+                i.consume_key(
+                    Modifiers {
+                        ctrl: binding.ctrl,
+                        shift: binding.shift,
+                        alt: binding.alt,
+                        ..Modifiers::NONE
+                    },
+                    binding.key,
+                )
             });
             if !pressed {
                 continue;
@@ -2392,7 +3053,11 @@ impl TermApp {
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        } else if self.snapshot.as_ref().is_some_and(|s| s.frames >= s.at && !s.requested) {
+        } else if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.frames >= s.at && !s.requested)
+        {
             if let Some(snapshot) = self.snapshot.as_mut() {
                 snapshot.requested = true;
             }
@@ -2454,6 +3119,10 @@ impl eframe::App for TermApp {
             && let Some(lock) = self.lock.as_mut()
         {
             lock.relock();
+            // The next unlock re-reads the secrets with the new master password.
+            self.unlocked_loaded = false;
+            self.passwords_loaded = false;
+            self.passwords.clear();
         }
         if ctx.input(|i| !i.events.is_empty()) {
             self.last_activity = Instant::now();
@@ -2464,6 +3133,13 @@ impl eframe::App for TermApp {
             self.lock_screen(ctx);
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
+        }
+        // First frame after an unlock: unseal sessions + saved passwords with the master password.
+        if !self.unlocked_loaded {
+            self.unlocked_loaded = true;
+            self.passwords_loaded = true;
+            self.reload_sessions();
+            self.reload_passwords();
         }
 
         // Ctrl +/-/0: whole-window zoom, the same actions as View -> Zoom.
@@ -2500,7 +3176,11 @@ impl eframe::App for TermApp {
             self.cycle_tab(1);
         }
         // Ctrl+Shift+B toggles the sidebar when its shortcut still holds the default.
-        if self.settings.bindings.get(&Toggle::Sidebar).map(String::as_str)
+        if self
+            .settings
+            .bindings
+            .get(&Toggle::Sidebar)
+            .map(String::as_str)
             == Some(DEFAULT_SIDEBAR_BINDING)
             && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B))
         {
@@ -2552,6 +3232,9 @@ impl eframe::App for TermApp {
             || self.session_form.is_some()
             || self.about_open
             || self.settings_open
+            || self.passwords_open
+            || self.password_form.is_some()
+            || self.profiles_open
             || self.pending_paste.is_some();
         // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
         let ask = self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN);
@@ -2591,6 +3274,8 @@ impl eframe::App for TermApp {
         if self.about_open {
             self.about(ctx);
         }
+        self.passwords_dialog(ctx);
+        self.profiles_dialog(ctx);
         self.settings_dialog(ctx);
         self.paste_dialog(ctx);
 
@@ -2628,7 +3313,6 @@ impl eframe::App for TermApp {
     }
 }
 
-
 impl TermApp {
     fn paint(&self, ui: &egui::Ui, area: Rect, grid: Rect, cell_w: f32, cell_h: f32) {
         let rect = grid;
@@ -2641,7 +3325,10 @@ impl TermApp {
             let mut col = 0;
             while col < columns {
                 let cell = screen.cell(row, col);
-                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     col += 1;
                     continue;
                 }
@@ -2667,13 +3354,21 @@ impl TermApp {
                 let width = (col - start) as f32 * cell_w;
                 let pos = Pos2::new(x, y);
                 if style.bg != self.palette.bg {
-                    painter.rect_filled(Rect::from_min_size(pos, Vec2::new(width, cell_h)), 0.0, style.bg);
+                    painter.rect_filled(
+                        Rect::from_min_size(pos, Vec2::new(width, cell_h)),
+                        0.0,
+                        style.bg,
+                    );
                 }
                 if !text.trim().is_empty() {
                     painter.text(pos, Align2::LEFT_TOP, &text, self.font.clone(), style.fg);
                 }
                 if style.underline || style.strike {
-                    let line_y = if style.strike { y + cell_h * 0.5 } else { y + cell_h - 1.0 };
+                    let line_y = if style.strike {
+                        y + cell_h * 0.5
+                    } else {
+                        y + cell_h - 1.0
+                    };
                     painter.line_segment(
                         [Pos2::new(x, line_y), Pos2::new(x + width, line_y)],
                         Stroke::new(1.0, style.fg),
@@ -2685,16 +3380,36 @@ impl TermApp {
         // Selection and find matches are drawn over the text, not by changing cell colors.
         let lines = screen.screen_lines();
         if let Some(range) = screen.selection_rows() {
-            Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, selection_color());
+            Self::highlight(
+                painter,
+                grid,
+                cell_w,
+                cell_h,
+                columns,
+                lines,
+                range,
+                selection_color(),
+            );
         }
         if let Some(range) = self.find_range {
-            Self::highlight(painter, grid, cell_w, cell_h, columns, lines, range, find_color());
+            Self::highlight(
+                painter,
+                grid,
+                cell_w,
+                cell_h,
+                columns,
+                lines,
+                range,
+                find_color(),
+            );
         }
 
         // Scrollbar: only when there is scrollback (the alt screen has none).
         if !screen.alt_screen() && screen.history_size() > 0 {
-            let track =
-                Rect::from_min_max(Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y), area.max);
+            let track = Rect::from_min_max(
+                Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y),
+                area.max,
+            );
             painter.rect_filled(track, 0.0, Color32::from_rgb(0x18, 0x18, 0x18));
             let history = screen.history_size() as f32;
             let rows = lines as f32;
@@ -2717,8 +3432,7 @@ impl TermApp {
             && screen.mode().contains(TermMode::SHOW_CURSOR)
         {
             // Blink from the same clock egui uses for its own text cursor.
-            let visible = !self.settings.caret_blink
-                || (ui.input(|i| i.time) * 2.0).fract() < 0.5;
+            let visible = !self.settings.caret_blink || (ui.input(|i| i.time) * 2.0).fract() < 0.5;
             if visible {
                 let pos = Pos2::new(
                     rect.min.x + cursor_col as f32 * cell_w,
@@ -2750,9 +3464,15 @@ impl TermApp {
         let last = last.min(screen_lines as i32 - 1);
         for row in first.max(0)..=last {
             let start = if row == first { start_col } else { 0 };
-            let end = if row == last { end_col.min(columns - 1) } else { columns - 1 };
-            let min =
-                Pos2::new(grid.min.x + start as f32 * cell_w, grid.min.y + row as f32 * cell_h);
+            let end = if row == last {
+                end_col.min(columns - 1)
+            } else {
+                columns - 1
+            };
+            let min = Pos2::new(
+                grid.min.x + start as f32 * cell_w,
+                grid.min.y + row as f32 * cell_h,
+            );
             let size = Vec2::new(end.saturating_sub(start) as f32 * cell_w + cell_w, cell_h);
             painter.rect_filled(Rect::from_min_size(min, size), 0.0, color);
         }
@@ -2846,7 +3566,11 @@ impl TermApp {
                     Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y),
                     area.max,
                 );
-                let grab = ui.interact(track, ui.id().with("scrollbar"), egui::Sense::click_and_drag());
+                let grab = ui.interact(
+                    track,
+                    ui.id().with("scrollbar"),
+                    egui::Sense::click_and_drag(),
+                );
                 if (grab.clicked() || grab.dragged())
                     && let Some(pos) = grab.interact_pointer_pos()
                 {
@@ -2870,7 +3594,10 @@ impl TermApp {
             (row.min(rows - 1), col.min(columns - 1))
         };
         let (mut row, mut col) = (0, 0);
-        if let Some(pos) = response.hover_pos().or_else(|| response.interact_pointer_pos()) {
+        if let Some(pos) = response
+            .hover_pos()
+            .or_else(|| response.interact_pointer_pos())
+        {
             (row, col) = cell(pos);
         }
 
@@ -2878,7 +3605,11 @@ impl TermApp {
         if scroll != 0.0 {
             // `window.mouseWheelScrollLines`: wheel notches per cell (`cell_h` stays the divisor).
             let lines = (scroll / cell_h * self.settings.wheel_lines).round() as i32;
-            let lines = if lines == 0 { scroll.signum() as i32 } else { lines };
+            let lines = if lines == 0 {
+                scroll.signum() as i32
+            } else {
+                lines
+            };
             if mode.intersects(TermMode::MOUSE_MODE) {
                 let button = if lines > 0 { 64 } else { 65 };
                 for _ in 0..lines.unsigned_abs() {
@@ -2917,7 +3648,9 @@ impl TermApp {
                     bytes.extend(mouse_bytes(mode, code, col, row, true));
                 }
                 // Drag = motion with the button held (code 32 + button).
-                if down && delta != Vec2::ZERO && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                if down
+                    && delta != Vec2::ZERO
+                    && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
                 {
                     bytes.extend(mouse_bytes(mode, 32 + code, col, row, true));
                 }
@@ -2978,7 +3711,9 @@ impl TermApp {
                 }
                 screen.selection_update(row, col);
             }
-        } else if response.drag_stopped() && let Some(text) = self.screen().selection_text() {
+        } else if response.drag_stopped()
+            && let Some(text) = self.screen().selection_text()
+        {
             // Copy on select into the X11 primary selection so other apps can middle-click paste.
             if self.settings.copy_on_select {
                 clipboard_write(&text, true);
@@ -2986,8 +3721,7 @@ impl TermApp {
         } else if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, _) = cell(pos);
-                self.screen()
-                    .selection_start(row, 0, SelectionType::Lines);
+                self.screen().selection_start(row, 0, SelectionType::Lines);
             }
         } else if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -3072,7 +3806,6 @@ impl TermApp {
     }
 }
 
-
 /// PTY bytes for one frame of events + a copy flag for the selection (Shift = local clipboard).
 /// Parsed events ready to write; `ask` = the paste awaiting an alt-screen confirmation.
 fn encode_all(
@@ -3129,10 +3862,18 @@ fn clamp_zoom(factor: f32) -> f32 {
 
 /// Parse a label like `Ctrl+Shift+B`; unknown keys or no modifier mean "no shortcut".
 fn parse_binding(label: &str) -> Option<Binding> {
-    let mut binding =
-        Binding { key: DEFAULT_BINDING_KEY, ctrl: false, shift: false, alt: false };
+    let mut binding = Binding {
+        key: DEFAULT_BINDING_KEY,
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
     let mut has_key = false;
-    for part in label.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+    for part in label
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
         match part.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => binding.ctrl = true,
             "shift" => binding.shift = true,
@@ -3169,9 +3910,12 @@ fn mouse_bytes(mode: TermMode, button: u8, col: usize, row: usize, press: bool) 
 fn encode(event: &egui::Event, mode: TermMode) -> Vec<u8> {
     match event {
         egui::Event::Text(text) => text.as_bytes().to_vec(),
-        egui::Event::Key { key, pressed: true, modifiers, .. } => {
-            key_bytes(*key, *modifiers, mode).unwrap_or_default()
-        }
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => key_bytes(*key, *modifiers, mode).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -3336,13 +4080,22 @@ mod tests {
 
     #[test]
     fn text_event_passes_through_as_utf8() {
-        assert_eq!(encode(&egui::Event::Text("né".into()), TermMode::NONE), "né".as_bytes());
+        assert_eq!(
+            encode(&egui::Event::Text("né".into()), TermMode::NONE),
+            "né".as_bytes()
+        );
     }
 
     #[test]
     fn enter_and_backspace_use_ascii_variants() {
-        assert_eq!(encode(&key(Key::Enter, Modifiers::NONE), TermMode::NONE), b"\r");
-        assert_eq!(encode(&key(Key::Backspace, Modifiers::NONE), TermMode::NONE), b"\x7f");
+        assert_eq!(
+            encode(&key(Key::Enter, Modifiers::NONE), TermMode::NONE),
+            b"\r"
+        );
+        assert_eq!(
+            encode(&key(Key::Backspace, Modifiers::NONE), TermMode::NONE),
+            b"\x7f"
+        );
     }
 
     #[test]
@@ -3355,14 +4108,26 @@ mod tests {
 
     #[test]
     fn ctrl_letters_become_control_bytes() {
-        assert_eq!(encode(&key(Key::C, Modifiers::CTRL), TermMode::NONE), b"\x03");
-        assert_eq!(encode(&key(Key::D, Modifiers::CTRL), TermMode::NONE), b"\x04");
-        assert_eq!(encode(&key(Key::Space, Modifiers::CTRL), TermMode::NONE), b"\0");
+        assert_eq!(
+            encode(&key(Key::C, Modifiers::CTRL), TermMode::NONE),
+            b"\x03"
+        );
+        assert_eq!(
+            encode(&key(Key::D, Modifiers::CTRL), TermMode::NONE),
+            b"\x04"
+        );
+        assert_eq!(
+            encode(&key(Key::Space, Modifiers::CTRL), TermMode::NONE),
+            b"\0"
+        );
     }
 
     #[test]
     fn alt_letters_get_escape_prefix() {
-        assert_eq!(encode(&key(Key::B, Modifiers::ALT), TermMode::NONE), b"\x1bb");
+        assert_eq!(
+            encode(&key(Key::B, Modifiers::ALT), TermMode::NONE),
+            b"\x1bb"
+        );
     }
 
     #[test]
@@ -3372,8 +4137,14 @@ mod tests {
 
     #[test]
     fn function_keys_and_shift_tab() {
-        assert_eq!(encode(&key(Key::F5, Modifiers::NONE), TermMode::NONE), b"\x1b[15~");
-        assert_eq!(encode(&key(Key::Tab, Modifiers::SHIFT), TermMode::NONE), b"\x1b[Z");
+        assert_eq!(
+            encode(&key(Key::F5, Modifiers::NONE), TermMode::NONE),
+            b"\x1b[15~"
+        );
+        assert_eq!(
+            encode(&key(Key::Tab, Modifiers::SHIFT), TermMode::NONE),
+            b"\x1b[Z"
+        );
     }
 
     #[test]
@@ -3461,9 +4232,18 @@ mod tests {
 
     #[test]
     fn mouse_uses_sgr_when_enabled_and_x10_otherwise() {
-        assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, true), b"\x1b[<0;1;1M");
-        assert_eq!(mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, false), b"\x1b[<0;1;1m");
-        assert_eq!(mouse_bytes(TermMode::NONE, 0, 1, 2, true), b"\x1b[M\x20\x22\x23");
+        assert_eq!(
+            mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, true),
+            b"\x1b[<0;1;1M"
+        );
+        assert_eq!(
+            mouse_bytes(TermMode::SGR_MOUSE, 0, 0, 0, false),
+            b"\x1b[<0;1;1m"
+        );
+        assert_eq!(
+            mouse_bytes(TermMode::NONE, 0, 1, 2, true),
+            b"\x1b[M\x20\x22\x23"
+        );
     }
 
     #[test]
@@ -3475,7 +4255,6 @@ mod tests {
         assert_eq!(offset_from_y(9999.0, track, 100), 0); // clamped outside the track
     }
 }
-
 
 /// PPM P6: ImageMagick reads it, so no PNG dependency.
 fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
@@ -3492,7 +4271,10 @@ fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
 fn install_fonts(ctx: &egui::Context, family: &str) {
     let mut fonts = egui::FontDefinitions::default();
     // The chosen family goes first so it is used, CJK only fills the gaps it cannot cover.
-    let extra = [("user-mono", mono_font_path(family), true), ("system-cjk", cjk_font_path(), false)];
+    let extra = [
+        ("user-mono", mono_font_path(family), true),
+        ("system-cjk", cjk_font_path(), false),
+    ];
     let mut changed = false;
     for (name, path, primary) in extra {
         let Some(path) = path else {
@@ -3501,9 +4283,10 @@ fn install_fonts(ctx: &egui::Context, family: &str) {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
-        fonts
-            .font_data
-            .insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
         for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
             let list = fonts.families.entry(family).or_default();
             if primary {
@@ -3555,8 +4338,12 @@ mod settings_tests {
 
     /// Profile in a temp dir; never touches the real `$HOME` profile.
     fn profile() -> Profile {
-        let root = std::env::temp_dir().join(format!("neoterm-ui-{}", crate::session::store::uuid()));
-        Profile { name: "default".to_owned(), root }
+        let root =
+            std::env::temp_dir().join(format!("neoterm-ui-{}", crate::session::store::uuid()));
+        Profile {
+            name: "default".to_owned(),
+            root,
+        }
     }
 
     #[test]
@@ -3580,7 +4367,10 @@ mod settings_tests {
         settings.write(&profile).unwrap();
 
         let read = Settings::read(&profile);
-        assert!(profile.verify_master_password("hunter2"), "kunci master password jangan hilang");
+        assert!(
+            profile.verify_master_password("hunter2"),
+            "kunci master password jangan hilang"
+        );
         // The chosen language survives a reload as `application.language`.
         assert_eq!(profile.config_value("application.language").unwrap(), "id");
         assert_eq!(read.lang, Lang::Id);

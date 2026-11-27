@@ -294,6 +294,49 @@ fn password_shell_roundtrip() {
     assert_eq!(store.shell_output.lock().unwrap().as_str(), "rows=40 got=again");
 }
 
+/// The GUI must unseal a `{cipher}` password marker before connecting.
+#[test]
+fn sealed_password_unseals_before_connecting() {
+    use neoterm::session::store::{Profile, StoredSession};
+
+    let (port, _, _guard) = start_server();
+    let root = std::env::temp_dir().join(format!("neoterm-profile-{}", free_port()));
+    let profile = Profile { name: "default".to_owned(), root: root.clone() };
+    let mut sessions = vec![StoredSession {
+        uuid: "sealed-1".to_owned(),
+        label: "test".to_owned(),
+        protocol: "ssh".to_owned(),
+        target: "127.0.0.1".to_owned(),
+        port,
+        user: "tester".to_owned(),
+        password: "secret".to_owned(),
+        ..StoredSession::default()
+    }];
+    profile.seal_secrets(&mut sessions, "master").unwrap();
+    profile.save_sessions(&sessions).unwrap();
+
+    let endpoint = |password: String| Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::Password(password),
+    };
+
+    // The JSON holds a `{cipher}...` marker, not the password.
+    let mut loaded = profile.load_sessions().unwrap();
+    assert!(loaded[0].password.starts_with("{cipher}"), "{}", loaded[0].password);
+    // Sending the marker as the password is rejected.
+    let error = SshSession::connect(&[], &endpoint(loaded[0].password.clone()), 80, 24, &test_config())
+        .err()
+        .expect("marker bocor harus gagal auth");
+    assert!(error.to_string().contains("auth gagal"), "{error}");
+
+    // Unsealing restores the real password and the connection succeeds.
+    profile.unseal_secrets(&mut loaded, "master");
+    SshSession::connect(&[], &endpoint(loaded[0].password.clone()), 80, 24, &test_config()).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn password_auth_failure_is_an_error() {
     let (port, _, _guard) = start_server();

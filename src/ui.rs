@@ -189,6 +189,9 @@ fn selection_color() -> Color32 {
 /// Width of the scrollbar strip on the right edge.
 const SCROLLBAR_WIDTH: f32 = 8.0;
 
+/// How long an error stays before the JS statusbar recomputes over it.
+const ERROR_LINGER: Duration = Duration::from_secs(8);
+
 /// Project homepage; shown in Help -> About and used by the appdata file.
 const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
 
@@ -292,6 +295,8 @@ struct TermApp {
     statusbar: Option<Statusbar>,
     status_line: String,
     status_at: Instant,
+    /// Error notice hold-until instant (see `show_status`).
+    notice_at: Option<Instant>,
     /// Idle auto-lock (M7): last activity + threshold; `Duration::ZERO` disables it.
     last_activity: Instant,
     idle: Duration,
@@ -337,6 +342,8 @@ struct TermApp {
     session_spawn: Option<SessionSpawn>,
     /// Add/edit form for a saved session; `None` = the form is closed.
     session_form: Option<SessionForm>,
+    /// Session whose password was not sealed; kept for this run.
+    pending_password: Option<crate::session::store::StoredSession>,
 }
 
 /// Add/edit dialog state for one saved session (`uuid` empty = new).
@@ -422,6 +429,11 @@ impl TermApp {
 
     /// Recompute the status line through JS; called every 500 ms, not every frame.
     fn refresh_status(&mut self) {
+        // A fresh notice must outlive the 500 ms status refresh.
+        if self.notice_at.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        self.notice_at = None;
         let line = {
             let host = self.host();
             match self.statusbar.as_ref() {
@@ -974,10 +986,12 @@ impl TermApp {
         }
     }
 
-    /// Put a message on the status line for a few seconds.
+    /// Put a message on the status line; an error lingers (see `ERROR_LINGER`).
     fn show_status(&mut self, message: &str) {
+        let now = Instant::now();
         self.status_line = message.to_owned();
-        self.status_at = Instant::now();
+        self.status_at = now;
+        self.notice_at = Some(now + ERROR_LINGER);
     }
 
     /// Add/edit dialog: protocol tabs + a bordered form, WindTerm-style.
@@ -1070,6 +1084,12 @@ impl TermApp {
                 if let Some(error) = &form.error {
                     ui.colored_label(Color32::LIGHT_RED, error);
                 }
+                // Password not sealed (no master password yet).
+                if let Some(pending) = &self.pending_password
+                    && pending.uuid == form.uuid
+                {
+                    ui.weak("Password dipakai untuk sesi ini saja; set master password agar tersimpan.");
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1086,6 +1106,12 @@ impl TermApp {
                 self.session_form = Some(form);
             } else {
                 self.reload_sessions();
+                if self.pending_password.as_ref().is_some_and(|p| p.uuid == form.uuid) {
+                    self.show_status(
+                        "password sesi ini hanya untuk sesi sekarang; set master password \
+                         (neoterm --profile --master-password P) agar disimpan terenkripsi",
+                    );
+                }
             }
             return;
         }
@@ -1131,19 +1157,32 @@ impl TermApp {
             password: form.password.clone(),
             ..Default::default()
         };
-        // A password needs the master password to be sealed; without one it is dropped, not stored plain.
-        if !session.password.is_empty()
-            && let Some(key) = std::env::var("NEOTERM_MASTER_PASSWORD").ok()
-        {
-            self.profile
-                .seal_secrets(std::slice::from_mut(&mut session), &key)
-                .map_err(|error| error.to_string())?;
-        } else {
-            session.password.clear();
+        // Unsealed password is kept in memory only, never written to JSON.
+        if !session.password.is_empty() {
+            if let Ok(key) = std::env::var("NEOTERM_MASTER_PASSWORD") {
+                self.profile
+                    .seal_secrets(std::slice::from_mut(&mut session), &key)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                self.pending_password = Some(session.clone());
+                session.password.clear();
+            }
         }
 
         match self.sessions.iter_mut().find(|s| s.uuid == session.uuid) {
-            Some(existing) => *existing = session,
+            Some(existing) => {
+                // Blank password on Edit keeps the stored secret.
+                if session.password.is_empty() {
+                    if existing.password.starts_with("{cipher}") {
+                        session.password = existing.password.clone();
+                    } else if let Some(pending) = &self.pending_password
+                        && pending.uuid == session.uuid
+                    {
+                        session.password = pending.password.clone();
+                    }
+                }
+                *existing = session;
+            }
             None => self.sessions.push(session),
         }
         self.profile.save_sessions(&self.sessions).map_err(|error| error.to_string())
@@ -1276,7 +1315,18 @@ impl TermApp {
     }
 
     fn reload_sessions(&mut self) {
-        if let Ok(sessions) = self.profile.load_sessions() {
+        if let Ok(mut sessions) = self.profile.load_sessions() {
+            // Unseal password markers when the master password is available.
+            if let Ok(master) = std::env::var("NEOTERM_MASTER_PASSWORD") {
+                self.profile.unseal_secrets(&mut sessions, &master);
+            }
+            // Reinject the password the form could not seal (this run only).
+            if let Some(pending) = &self.pending_password
+                && let Some(session) = sessions.iter_mut().find(|s| s.uuid == pending.uuid)
+                && session.password.is_empty()
+            {
+                session.password = pending.password.clone();
+            }
             self.sessions = sessions;
         }
     }
@@ -1497,6 +1547,7 @@ impl TermApp {
             statusbar,
             status_line: String::new(),
             status_at: Instant::now(),
+            notice_at: None,
             last_activity: Instant::now(),
             // `NEOTERM_LOCK_IDLE_SECS=N`: relock after N idle seconds (0 = off).
             idle: Duration::from_secs(
@@ -1545,6 +1596,7 @@ impl TermApp {
             history_query: String::new(),
             session_spawn,
             session_form: None,
+            pending_password: None,
         };
         app.refresh_status();
         app.reload_sessions();
@@ -1707,8 +1759,12 @@ impl eframe::App for TermApp {
 
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
-        // While the find bar/palette is open, typing belongs to that widget, not the PTY.
-        let (input, copy) = if self.find_open || self.palette_open {
+        // An open dialog owns the keyboard, not the PTY behind it.
+        let dialog_open = self.find_open
+            || self.palette_open
+            || self.session_form.is_some()
+            || self.about_open;
+        let (input, copy) = if dialog_open {
             (Vec::new(), false)
         } else {
             encode_all(&events, mode, modifiers)

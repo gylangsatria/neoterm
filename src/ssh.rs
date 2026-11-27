@@ -66,6 +66,23 @@ fn default_known_hosts() -> std::path::PathBuf {
     }
 }
 
+/// Expand a leading `~` through `$HOME`.
+fn expand_home(path: &str) -> std::path::PathBuf {
+    expand_under(path, std::env::var_os("HOME"))
+}
+
+/// Pure part of [`expand_home`], testable without the environment.
+fn expand_under(path: &str, home: Option<std::ffi::OsString>) -> std::path::PathBuf {
+    let Some(home) = home else {
+        return std::path::PathBuf::from(path);
+    };
+    match path.strip_prefix('~') {
+        Some("") => std::path::PathBuf::from(home),
+        Some(rest) if rest.starts_with('/') => std::path::Path::new(&home).join(&rest[1..]),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
 impl Default for SshConfig {
     fn default() -> Self {
         Self {
@@ -282,7 +299,7 @@ async fn authenticate(
                 .success()
         }
         Auth::KeyFile(path) => {
-            let key = Arc::new(load_secret_key(path, None)?);
+            let key = Arc::new(load_secret_key(expand_home(path), None)?);
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             handle
                 .authenticate_publickey(endpoint.user.clone(), PrivateKeyWithHashAlg::new(key, hash))
@@ -355,5 +372,29 @@ impl Drop for SshSession {
             .runtime
             .block_on(handle.disconnect(Disconnect::ByApplication, "bye", "en"));
         self.jumps.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The form hints `~/.ssh/id_ed25519`, so the loader expands `~` itself.
+    #[test]
+    fn tilde_in_a_key_path_expands_through_home() {
+        let home = Some(std::ffi::OsString::from("/home/me"));
+        assert_eq!(
+            expand_under("~/.ssh/id_rsa", home.clone()),
+            std::path::PathBuf::from("/home/me/.ssh/id_rsa")
+        );
+        assert_eq!(expand_under("~", home.clone()), std::path::PathBuf::from("/home/me"));
+        // Relative and `~user` paths are left alone.
+        assert_eq!(expand_under("keys/id_rsa", home.clone()), std::path::PathBuf::from("keys/id_rsa"));
+        assert_eq!(
+            expand_under("~nix/.ssh/id_rsa", home.clone()),
+            std::path::PathBuf::from("~nix/.ssh/id_rsa")
+        );
+        // No HOME, no expansion.
+        assert_eq!(expand_under("~/.ssh/id_rsa", None), std::path::PathBuf::from("~/.ssh/id_rsa"));
     }
 }

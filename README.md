@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 1.0.1.
+Version 1.0.2.
 
 ## Status
 
@@ -31,10 +31,11 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | UI language | English + Bahasa Indonesia (`application.language`); picked in Tools → Settings, default from `LC_ALL`/`LC_MESSAGES`/`LANG`, `--lang id` / `NEOTERM_LANG=id` for one run, and `qsTr` in `data/statusbar.json` follows it |
 | Password manager | Per-profile saved logins (`terminal/onekeys.config`, sealed like session passwords): Tools → Password Manager or the sidebar key icon; sessions pick one with `session.oneKey` instead of an inline password |
 | Profiles | Tools → Profiles lists the profiles, switches to one in place, creates a new one (optional master password) and deletes with confirmation — no CLI needed; the last switch is remembered in `<root>/active` |
+| Command palette | `Ctrl+Shift+P` (or Tools → Command palette) filters the 526 registry actions by id/text and runs the selection with Enter |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
-Not there yet: docked panes, command palette, triggers/applets, ZMODEM,
-serial. Full list and cut list in ROADMAP §1.
+Not there yet: docked panes, triggers/applets, ZMODEM, serial. Full list and
+cut list in ROADMAP §1.
 
 ## Build & run
 
@@ -46,7 +47,7 @@ cargo test                          # 123 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 1.0.1
+./target/release/neoterm --version                      # 1.0.2
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -185,8 +186,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_1.0.1_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_1.0.1_x86_64.AppImage && ./dist/neoterm_1.0.1_x86_64.AppImage
+sudo dpkg -i dist/neoterm_1.0.2_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_1.0.2_x86_64.AppImage && ./dist/neoterm_1.0.2_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

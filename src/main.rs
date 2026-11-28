@@ -89,8 +89,9 @@ fn usage() {
          neoterm --replay <file> [--cols N] [--rows N] [--history N]\n  \
          neoterm --record [--input <file>] [--timeout MS] [--cols N] [--rows N] -- <cmd> [args...]\n  \
          neoterm --window -- <cmd> [args...]\n  \
-         neoterm --ssh [user@]host[:port] [--jump spec]... [--user u] [--key f] [--password p]\n  \
+         neoterm --ssh [user@]host[:port] [--jump spec]... [--user u] [--key f] [--key-passphrase P] [--password p]\n  \
          neoterm --ssh host --command 'uptime' --dump [--timeout MS] [--accept-any-key]\n  \
+         neoterm --ssh host --proxy-command 'nc %h %p' [--agent-forward] [--reconnect N]\n  \
          neoterm --profile [NAME=$NEOTERM_PROFILE|default] [--save] [--password P] [--master-password P] [--list]\n  \
          neoterm --telnet host[:port] [--cols N] [--rows N] [--timeout MS] [--dump]\n  \
          neoterm --script [--action ID | --keymap KEYS | --eval JS]\n  \
@@ -102,7 +103,8 @@ fn usage() {
          neoterm --profile --saved-password NAME [--user U] (password from $NEOTERM_SAVED_PASSWORD)\n  \
          neoterm --profile --save --one-key NAME user@host (the session logs in with saved NAME)\n  \
          add --lang en|id to --window/--ssh/--settings for one run\n  \
-         add --lock to --window/--ssh for the lock screen (master password)"
+         add --lock to --window/--ssh for the lock screen (master password)\n  \
+         NEOTERM_SPLIT=right|down|left|up splits the active pane at startup"
     );
 }
 
@@ -475,6 +477,7 @@ struct SftpOptions {
     port: u16,
     password: Option<String>,
     key: Option<String>,
+    key_passphrase: Option<String>,
     accept_any_key: bool,
     command: SftpCommand,
 }
@@ -493,6 +496,7 @@ impl SftpOptions {
             port: 22,
             password: None,
             key: None,
+            key_passphrase: None,
             accept_any_key: false,
             command: SftpCommand::Ls(".".to_owned()),
         };
@@ -503,6 +507,9 @@ impl SftpOptions {
                 "--port" => opts.port = take(args, &mut i, "--port")?.parse()?,
                 "--password" => opts.password = Some(take(args, &mut i, "--password")?),
                 "--key" => opts.key = Some(take(args, &mut i, "--key")?),
+                "--key-passphrase" => {
+                    opts.key_passphrase = Some(take(args, &mut i, "--key-passphrase")?)
+                }
                 "--accept-any-key" => opts.accept_any_key = true,
                 "--ls" => opts.command = SftpCommand::Ls(take(args, &mut i, "--ls")?),
                 "--get" => {
@@ -528,7 +535,10 @@ impl SftpOptions {
         let auth = if let Some(password) = &self.password {
             ssh::Auth::Password(password.clone())
         } else if let Some(key) = &self.key {
-            ssh::Auth::KeyFile(key.clone())
+            ssh::Auth::KeyFile {
+                path: key.clone(),
+                passphrase: self.key_passphrase.clone(),
+            }
         } else {
             ssh::Auth::Agent
         };
@@ -603,6 +613,9 @@ fn ssh(args: &[String], lock: bool) -> Result<ExitCode, Box<dyn std::error::Erro
         } else {
             ssh::HostKeys::default()
         },
+        agent_forward: opts.agent_forward,
+        proxy_command: opts.proxy_command.clone(),
+        reconnect: opts.reconnect,
     };
     let mut session = ssh::SshSession::connect(&jumps, &target, opts.columns, opts.rows, &config)?;
 
@@ -665,7 +678,11 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
                 let auth = if !stored.password.is_empty() {
                     ssh::Auth::Password(stored.password.clone())
                 } else if !stored.key.is_empty() {
-                    ssh::Auth::KeyFile(stored.key.clone())
+                    ssh::Auth::KeyFile {
+                        path: stored.key.clone(),
+                        passphrase: (!stored.key_passphrase.is_empty())
+                            .then(|| stored.key_passphrase.clone()),
+                    }
                 } else {
                     ssh::Auth::Agent
                 };
@@ -680,6 +697,11 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
                     keepalive: std::time::Duration::from_secs(30),
                     command: None,
                     host_keys,
+                    agent_forward: stored.agent_forward,
+                    proxy_command: (!stored.proxy_command.is_empty())
+                        .then(|| stored.proxy_command.clone()),
+                    // GUI sessions reconnect on demand (Terminal.ReconnectSession), not per keystroke.
+                    reconnect: 0,
                 };
                 let session = ssh::SshSession::connect(&[], &endpoint, 80, 24, &config)
                     .map_err(|error| error.to_string())?;
@@ -714,7 +736,10 @@ fn parse_endpoint(
     let auth = if let Some(password) = &opts.password {
         ssh::Auth::Password(password.clone())
     } else if let Some(key) = &opts.key {
-        ssh::Auth::KeyFile(key.clone())
+        ssh::Auth::KeyFile {
+            path: key.clone(),
+            passphrase: opts.key_passphrase.clone(),
+        }
     } else {
         ssh::Auth::Agent
     };
@@ -733,6 +758,10 @@ struct SshOptions {
     port: u16,
     password: Option<String>,
     key: Option<String>,
+    key_passphrase: Option<String>,
+    proxy_command: Option<String>,
+    agent_forward: bool,
+    reconnect: u32,
     command: Option<String>,
     input: Option<PathBuf>,
     columns: u16,
@@ -751,6 +780,10 @@ impl SshOptions {
             port: 22,
             password: None,
             key: None,
+            key_passphrase: None,
+            proxy_command: None,
+            agent_forward: false,
+            reconnect: 0,
             command: None,
             input: None,
             columns: 80,
@@ -767,6 +800,14 @@ impl SshOptions {
                 "--port" => opts.port = take(args, &mut i, "--port")?.parse()?,
                 "--password" => opts.password = Some(take(args, &mut i, "--password")?),
                 "--key" => opts.key = Some(take(args, &mut i, "--key")?),
+                "--key-passphrase" => {
+                    opts.key_passphrase = Some(take(args, &mut i, "--key-passphrase")?)
+                }
+                "--proxy-command" => {
+                    opts.proxy_command = Some(take(args, &mut i, "--proxy-command")?)
+                }
+                "--agent-forward" => opts.agent_forward = true,
+                "--reconnect" => opts.reconnect = take(args, &mut i, "--reconnect")?.parse()?,
                 "--command" => opts.command = Some(take(args, &mut i, "--command")?),
                 "--input" => opts.input = Some(take(args, &mut i, "--input")?.into()),
                 "--cols" => opts.columns = take(args, &mut i, "--cols")?.parse()?,

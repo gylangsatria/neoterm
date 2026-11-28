@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "neoterm"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes",
  "alacritty_terminal",
@@ -4015,6 +4015,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

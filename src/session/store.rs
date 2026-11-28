@@ -40,6 +40,15 @@ pub struct StoredSession {
     pub sftp: bool,
     /// Plaintext password is a legacy fallback; new sessions seal a blob (see `seal_secrets`).
     pub password: String,
+    /// Passphrase of an encrypted key (`session.keyPassphrase`); sealed like `password`.
+    #[serde(default)]
+    pub key_passphrase: String,
+    /// `session.proxyCommand`: a program whose stdio carries the TCP stream.
+    #[serde(default)]
+    pub proxy_command: String,
+    /// `ssh.agentForwarding`: offer `$SSH_AUTH_SOCK` to the server.
+    #[serde(default)]
+    pub agent_forward: bool,
     /// Name of the saved password this session logs in with (`terminal/onekeys.config`).
     #[serde(rename = "oneKey")]
     pub one_key: String,
@@ -101,13 +110,17 @@ impl Profile {
         password: &str,
     ) -> Result<(), BoxError> {
         for session in sessions.iter_mut() {
-            if session.password.is_empty() {
-                continue;
+            if !session.password.is_empty() {
+                let path = session.secret_path();
+                self.save_secret(&path, password, &session.password)?;
+                // ponytail: only the path lands in JSON, so readers know a password exists without plaintext.
+                session.password = format!("{{cipher}}{path}");
             }
-            let path = session.secret_path();
-            self.save_secret(&path, password, &session.password)?;
-            // ponytail: only the path lands in JSON, so readers know a password exists without plaintext.
-            session.password = format!("{{cipher}}{path}");
+            if !session.key_passphrase.is_empty() {
+                let path = format!("terminal/session.{}.keypassphrase", session.uuid);
+                self.save_secret(&path, password, &session.key_passphrase)?;
+                session.key_passphrase = format!("{{cipher}}{path}");
+            }
         }
         Ok(())
     }
@@ -115,12 +128,14 @@ impl Profile {
     /// Write decrypted passwords back into `sessions`; a missing blob or wrong key is skipped.
     pub fn unseal_secrets(&self, sessions: &mut [StoredSession], password: &str) {
         for session in sessions.iter_mut() {
-            let Some(path) = session.password.strip_prefix("{cipher}") else {
-                continue;
-            };
-            let path = path.to_owned();
-            if let Ok(plaintext) = self.load_secret(&path, password) {
-                session.password = plaintext;
+            for field in [&mut session.password, &mut session.key_passphrase] {
+                let Some(path) = field.strip_prefix("{cipher}") else {
+                    continue;
+                };
+                let path = path.to_owned();
+                if let Ok(plaintext) = self.load_secret(&path, password) {
+                    *field = plaintext;
+                }
             }
         }
     }

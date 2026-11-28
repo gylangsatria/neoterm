@@ -143,6 +143,9 @@ const LABEL_OVERRIDES: &[(&str, &str)] = &[
     ("Text.ZoomIn", "Zoom In"),
     ("Text.ZoomOut", "Zoom Out"),
     ("Text.ResetZoom", "Reset Zoom"),
+    // These Mux entries carry JS instead of a label in the dossier (`out/actions.json`).
+    ("Mux.KillPane", "Close Pane"),
+    ("Mux.SelectPane", "Select Pane"),
 ];
 
 /// Action label from the dossier `text`, without Qt's `&` accelerator marker.
@@ -243,6 +246,41 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["Text.ZoomIn", "Text.ZoomOut", "Text.ResetZoom"]);
+    }
+
+    /// `View -> Pane` wires the `Mux.*` pane actions (labels come from the dossier).
+    #[test]
+    fn view_menu_exposes_pane_actions() {
+        let bar = menubar();
+        let view = &bar.menus()[2].entries;
+        let pane = view
+            .iter()
+            .find_map(|item| match item {
+                Item::Sub(menu) if menu.label == "Pane" => Some(&menu.entries),
+                _ => None,
+            })
+            .expect("View harus punya submenu Pane");
+        let ids: Vec<&str> = pane
+            .iter()
+            .filter_map(|item| match item {
+                Item::Action { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        for action in [
+            "Mux.SplitPaneRight",
+            "Mux.KillPane",
+            "Mux.TogglePaneZoom",
+            "Mux.RenamePane",
+        ] {
+            assert!(ids.contains(&action), "{action} hilang dari menu Pane");
+        }
+        // A dossier JS body must never become a label (`Mux.KillPane` has one).
+        for item in pane {
+            if let Item::Action { label, .. } = item {
+                assert!(!label.contains("=>"), "JS body jadi label: {label}");
+            }
+        }
     }
 
     #[test]

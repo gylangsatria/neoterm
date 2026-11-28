@@ -194,6 +194,21 @@ impl russh_sftp::server::Handler for Fs {
         Ok(Attrs { id, attrs: FileAttributes::from(&metadata) })
     }
 
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(mode) = attrs.permissions else {
+            return Err(StatusCode::OpUnsupported);
+        };
+        std::fs::set_permissions(local(&path), std::fs::Permissions::from_mode(mode & 0o7777))
+            .map_err(|_| StatusCode::NoSuchFile)?;
+        Ok(ok(id))
+    }
+
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
         std::fs::remove_file(local(&filename)).map_err(|_| StatusCode::NoSuchFile)?;
         Ok(ok(id))
@@ -357,5 +372,99 @@ fn sftp_reports_wrong_password_as_error() {
     let (mut endpoint, _guard) = start_server();
     endpoint.auth = Auth::Password("salah".to_owned());
     assert!(Sftp::connect(&endpoint, &config()).is_err());
+}
+
+#[test]
+fn a_partial_download_resumes_where_it_stopped() {
+    let (endpoint, _guard) = start_server();
+    let client = Sftp::connect(&endpoint, &config()).unwrap();
+
+    let payload: Vec<u8> = (0..500u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(root_dir().join("resume.bin"), &payload).unwrap();
+
+    // A 200-byte local file with the same head: only the tail should come over.
+    let local = root_dir().join("resume-local.bin");
+    std::fs::write(&local, &payload[..200]).unwrap();
+    let state = neoterm::sftp::JobState::default();
+    let report = client.download_into("/resume.bin", &local, Some(&state)).unwrap();
+    assert_eq!(report.bytes, 300, "hanya sisa file yang diunduh");
+    assert_eq!(state.bytes(), 500, "progress menghitung dari 0");
+    assert_eq!(state.total(), 500);
+    assert_eq!(std::fs::read(&local).unwrap(), payload);
+}
+
+#[test]
+fn a_partial_upload_resumes_where_it_stopped() {
+    let (endpoint, _guard) = start_server();
+    let client = Sftp::connect(&endpoint, &config()).unwrap();
+
+    let payload: Vec<u8> = (0..400u32).map(|n| (n * 7 % 251) as u8).collect();
+    let local = root_dir().join("up-local.bin");
+    std::fs::write(&local, &payload).unwrap();
+
+    // A remote half that is a prefix of the local file: only the tail is sent.
+    std::fs::write(root_dir().join("up-remote.bin"), &payload[..150]).unwrap();
+    let state = neoterm::sftp::JobState::default();
+    let resumed = client.upload_from(&local, "/up-remote.bin", Some(&state)).unwrap();
+    assert_eq!(resumed.bytes, 250, "resume mengirim sisa saja");
+    assert_eq!(state.bytes(), 400);
+    assert_eq!(state.total(), 400);
+    assert_eq!(std::fs::read(root_dir().join("up-remote.bin")).unwrap(), payload);
+
+    // A remote longer than the local file starts over instead of appending.
+    std::fs::write(root_dir().join("up-remote.bin"), vec![9u8; 1000]).unwrap();
+    let restarted = client.upload(&local, "/up-remote.bin").unwrap();
+    assert_eq!(restarted.bytes, 400, "file lebih panjang = tulis ulang");
+    assert_eq!(std::fs::read(root_dir().join("up-remote.bin")).unwrap(), payload);
+
+    let _ = std::fs::remove_file(root_dir().join("up-remote.bin"));
+    let _ = std::fs::remove_file(root_dir().join("up-local.bin"));
+}
+
+#[test]
+fn a_folder_download_walks_the_tree() {
+    let (endpoint, _guard) = start_server();
+    let client = Sftp::connect(&endpoint, &config()).unwrap();
+
+    std::fs::create_dir_all(root_dir().join("tree/sub")).unwrap();
+    std::fs::write(root_dir().join("tree/a.txt"), b"aa").unwrap();
+    std::fs::write(root_dir().join("tree/sub/b.txt"), b"bbb").unwrap();
+
+    let local = root_dir().join("tree-copy");
+    let report = client.download_tree("/tree", &local, None).unwrap();
+    assert_eq!(report.bytes, 5);
+    assert_eq!(std::fs::read(local.join("a.txt")).unwrap(), b"aa");
+    assert_eq!(std::fs::read(local.join("sub/b.txt")).unwrap(), b"bbb");
+
+    // The same walk uploads the copy into a fresh remote folder.
+    let (second, _guard) = start_server();
+    let other = Sftp::connect(&second, &config()).unwrap();
+    other.upload_tree(&local, "/incoming", None).unwrap();
+    assert_eq!(std::fs::read(root_dir().join("incoming/sub/b.txt")).unwrap(), b"bbb");
+
+    // Cleanup, so the shared temp root stays as the other tests expect it.
+    let _ = std::fs::remove_dir_all(root_dir().join("tree"));
+    let _ = std::fs::remove_dir_all(&local);
+    let _ = std::fs::remove_dir_all(root_dir().join("incoming"));
+}
+
+#[test]
+fn chmod_sets_the_bits_the_listing_reports() {
+    let (endpoint, _guard) = start_server();
+    let client = Sftp::connect(&endpoint, &config()).unwrap();
+
+    std::fs::write(root_dir().join("mode.txt"), b"x").unwrap();
+    client.set_mode("/mode.txt", 0o600).unwrap();
+    let entry = client
+        .list("/")
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.name == "mode.txt")
+        .unwrap();
+    assert_eq!(entry.mode, 0o600);
+    // Round trip through the string the dialog shows.
+    assert_eq!(neoterm::sftp::parse_mode(&neoterm::sftp::mode_string(entry.mode)), Some(0o600));
+
+    client.remove("/mode.txt").unwrap();
 }
 

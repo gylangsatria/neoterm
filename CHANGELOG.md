@@ -3,6 +3,31 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [1.0.2] — 2026-11-29
+
+### Added
+
+- **M2 SSH gap closed** — `session.keyPassphrase` (an encrypted key, sealed like a
+  session password; `--key-passphrase`), `session.proxyCommand` with `%h`/`%p`/`%r`
+  expansion (`--proxy-command`), `ssh.agentForwarding` (`--agent-forward`: sends
+  `auth-agent-req@openssh.com` and bridges server channels back to `$SSH_AUTH_SOCK`),
+  and `Terminal.ReconnectSession` / `--reconnect N` (re-opens the dropped chain onto
+  the same grid). New Session dialog gained the three fields.
+- **M5 transfer queue** — per-tab worker thread over a `Queue` of `Job`s: progress
+  (chunked, resumed by offset), pause/resume, cancel, clear; recursive folder
+  upload/download; `chmod` from the remote pane (`755` or `rwxr-xr-x`); the remote
+  listing shows mode + size. Uploads and downloads enqueue instead of blocking the UI.
+- **M6 split panes** — `src/panes.rs` is the layout tree (pure geometry, no egui):
+  `split` refuses a pane below 120×120, `remove` refuses the last pane, `zoom`
+  toggles, `swap`/`set_ratio`/`neighbor` for keyboard moves. Every tab now owns a
+  `Layout` plus one `View` (session + grid) per pane, so a tab renders N terminals
+  with their own PTY size; `Mux.SplitPane*`, `Mux.SelectPane*`, `Mux.SwapPane*`,
+  `Mux.TogglePaneZoom`, `Mux.KillPane` and `Mux.RenamePane` are wired in
+  View → Pane, with `Ctrl+Shift+E` (split right), `Ctrl+Shift+O` (split down) and
+  `Ctrl+Shift+X` (close pane). Splitting opens a second local shell in the active
+  pane's `cwd`; drag the 4 px gutter to resize; `NEOTERM_SPLIT=right|down|left|up`
+  splits at startup (layout snapshots).
+
 ## [1.0.1] — 2026-11-28
 
 ### Added

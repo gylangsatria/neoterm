@@ -429,11 +429,25 @@ enum MenuCommand {
     Zoom(f32),
     /// GUI Settings dialog (`Window.OpenSettings`).
     Settings,
+    /// `Terminal.ReconnectSession`: re-open the active session's transport.
+    Reconnect,
     /// Per-profile saved passwords (`Application.PasswordManager`).
     PasswordManager,
     /// Profiles dialog (`Application.SwitchProfile` / `Application.NewProfile`).
     Profiles,
     ToggleSidebar,
+    /// `Mux.SplitPane*`: split the active pane, opening a second session.
+    SplitPane(crate::panes::Split),
+    /// `Mux.SelectPane*`: move the keyboard to a neighbouring pane.
+    SelectPane(crate::panes::Side),
+    /// `Mux.SwapPane*`: exchange the active pane with its neighbour.
+    SwapPane(crate::panes::Side),
+    /// `Mux.TogglePaneZoom`.
+    ZoomPane,
+    /// `Mux.KillPane`: close the active pane (the tab closes with the last one).
+    ClosePane,
+    /// `Mux.RenamePane`.
+    RenamePane,
     About,
     Quit,
     Script(String),
@@ -475,6 +489,12 @@ enum Icon {
     Trash,
     Edit,
     File,
+    Play,
+    Pause,
+    /// Pane header: split into two columns (`Mux.SplitPaneLeft`/`Right`).
+    SplitVertical,
+    /// Pane header: split into two rows (`Mux.SplitPaneUp`/`Down`).
+    SplitHorizontal,
 }
 
 impl Icon {
@@ -599,6 +619,34 @@ impl Icon {
                     ],
                     stroke,
                 );
+            }
+            Icon::Play => {
+                painter.line(
+                    vec![v(-0.35, -0.6), v(0.65, 0.0), v(-0.35, 0.6), v(-0.35, -0.6)],
+                    stroke,
+                );
+            }
+            Icon::Pause => {
+                painter.line_segment([v(-0.35, -0.6), v(-0.35, 0.6)], stroke);
+                painter.line_segment([v(0.35, -0.6), v(0.35, 0.6)], stroke);
+            }
+            Icon::SplitVertical => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.75, -0.75), v(0.75, 0.75)),
+                    1.5,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([v(0.0, -0.75), v(0.0, 0.75)], stroke);
+            }
+            Icon::SplitHorizontal => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.75, -0.75), v(0.75, 0.75)),
+                    1.5,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([v(-0.75, 0.0), v(0.75, 0.0)], stroke);
             }
         }
     }
@@ -805,6 +853,20 @@ const SCROLLBAR_WIDTH: f32 = 8.0;
 /// Terminal cursor: a beam, so a blinking caret never reads as a box.
 const CURSOR_WIDTH: f32 = 2.0;
 
+/// Pane header height: the title bar above every grid (split panes).
+const HEADER_HEIGHT: f32 = 18.0;
+
+/// `NEOTERM_SPLIT` value -> split side (`right`/`down`/`left`/`up`).
+fn split_of(value: &str) -> Option<crate::panes::Split> {
+    match value.trim() {
+        "right" => Some(crate::panes::Split::Right),
+        "down" => Some(crate::panes::Split::Down),
+        "left" => Some(crate::panes::Split::Left),
+        "up" => Some(crate::panes::Split::Up),
+        _ => None,
+    }
+}
+
 /// Inner padding of the bar panels (menu, tabs, find, status); one value keeps their edges aligned.
 const PANEL_PAD: f32 = 6.0;
 
@@ -883,36 +945,97 @@ impl SessionKind {
     }
 }
 
-/// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
-struct Tab {
+/// One viewer inside a tab: a session + its own grid (M6 split panes).
+struct View {
+    /// Layout pane id (`panes::Pane::id`); the same id names the pane in `Layout`.
+    id: usize,
     session: Box<dyn Session>,
     screen: Arc<Mutex<Screen>>,
+}
+
+impl View {
+    fn new(id: usize, session: Box<dyn Session>) -> Self {
+        let screen = session.screen();
+        Self { id, session, screen }
+    }
+}
+
+/// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
+struct Tab {
+    /// Pane tree over `views`; one pane per view.
+    panes: crate::panes::Layout,
+    views: Vec<View>,
+    /// Pane id holding the keyboard; kept in sync with `Layout` (it survives a close).
+    active_pane: usize,
     title: String,
     /// SFTP client for the remote Explorer pane (`None` until opened / for Shell tabs).
-    remote: Option<crate::sftp::Sftp>,
-    /// Remote pane state: path, `(name, is_dir, size)` entries, error, loaded flag.
+    remote: Option<Arc<crate::sftp::Sftp>>,
+    /// Remote pane state: path, entries, error, loaded flag.
     remote_path: String,
-    remote_entries: Vec<(String, bool, u64)>,
+    remote_entries: Vec<crate::sftp::Entry>,
     remote_error: Option<String>,
     remote_loaded: bool,
     /// Remote folder the upload dialog writes into.
     remote_folder: String,
+    /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
+    queue: Option<Arc<crate::sftp::Queue>>,
 }
 
 impl Tab {
     /// Wrap a session; `sftp` is `Some` for SSH entries that asked for a remote pane.
     fn new(session: Box<dyn Session>, sftp: Option<crate::sftp::Sftp>, title: String) -> Self {
-        let screen = session.screen();
+        let remote = sftp.map(Arc::new);
+        let queue = remote.as_ref().map(|client| {
+            let queue = Arc::new(crate::sftp::Queue::new());
+            let (client, worker_queue) = (Arc::clone(client), Arc::clone(&queue));
+            // One worker per tab: transfers stay sequential, the UI never blocks on the wire.
+            std::thread::spawn(move || crate::sftp::work(client, worker_queue));
+            queue
+        });
         Self {
-            session,
-            screen,
+            panes: crate::panes::Layout::new(title.clone()),
+            views: vec![View::new(0, session)],
+            active_pane: 0,
             title,
-            remote: sftp,
+            remote,
             remote_path: ".".to_owned(),
             remote_entries: Vec::new(),
             remote_error: None,
             remote_loaded: false,
             remote_folder: ".".to_owned(),
+            queue,
+        }
+    }
+
+    fn view(&self, id: usize) -> Option<&View> {
+        self.views.iter().find(|view| view.id == id)
+    }
+
+    fn view_mut(&mut self, id: usize) -> Option<&mut View> {
+        self.views.iter_mut().find(|view| view.id == id)
+    }
+
+    /// The view the keyboard talks to; falls back to the first one after a close.
+    fn active(&self) -> &View {
+        self.view(self.active_pane)
+            .unwrap_or_else(|| &self.views[0])
+    }
+
+    fn active_mut(&mut self) -> &mut View {
+        let id = self.active_pane;
+        if self.view(id).is_none() {
+            self.active_pane = self.views[0].id;
+        }
+        let id = self.active_pane;
+        self.view_mut(id).expect("pane aktif tanpa view")
+    }
+}
+
+impl Drop for Tab {
+    /// Stop this tab's transfer worker; otherwise its thread keeps running for the app's life.
+    fn drop(&mut self) {
+        if let Some(queue) = &self.queue {
+            queue.shutdown();
         }
     }
 }
@@ -936,6 +1059,8 @@ struct TermApp {
     font: FontId,
     /// Whole-window zoom (`text.zoomFactor`); 1.0 = 100%.
     zoom: f32,
+    /// Terminal-body area of the active tab, remembered each frame (`Mux.*` geometry).
+    pane_area: Rect,
     palette: Palette,
     /// Active theme (M7): name + colors, switchable from the menu/shortcuts.
     theme: Theme,
@@ -1000,8 +1125,13 @@ struct TermApp {
     download_form: Option<DownloadForm>,
     /// Rename / delete / new-folder dialogs of the Remote pane.
     rename_form: Option<RenameForm>,
+    /// Pane rename buffer (`Mux.RenamePane`): the header text being edited.
+    pane_rename: Option<String>,
+    pane_error: Option<String>,
     delete_form: Option<DeleteForm>,
     new_folder_form: Option<NewFolderForm>,
+    /// Permissions dialog (`chmod`) for one remote entry.
+    chmod_form: Option<ChmodForm>,
     /// Remote entry whose context menu is open; keeps that row looking selected.
     remote_menu: Option<String>,
     /// Tools -> Profile: profile list dialog + New Profile form.
@@ -1058,6 +1188,12 @@ struct SessionForm {
     password: String,
     /// SSH only: identity file, used when no password is stored.
     key: String,
+    /// SSH only: passphrase of an encrypted `key` (`session.keyPassphrase`).
+    key_passphrase: String,
+    /// SSH only: `session.proxyCommand`, `%h`/`%p`/`%r` expanded.
+    proxy_command: String,
+    /// SSH only: offer `$SSH_AUTH_SOCK` to the server (`ssh.agentForwarding`).
+    agent_forward: bool,
     /// SSH only: also list the remote tree through SFTP (WindTerm-style).
     sftp: bool,
     /// Name of the saved password to log in with; empty = manual `password`.
@@ -1089,6 +1225,7 @@ enum RemoteAction {
     /// Click, or `Open` in the menu: folder navigates, file downloads.
     Open,
     Download,
+    Chmod,
     Rename,
     Delete,
 }
@@ -1155,6 +1292,14 @@ struct UploadForm {
     error: Option<String>,
 }
 
+/// Permissions dialog state: the remote path and the `chmod` string typed for it.
+#[derive(Clone)]
+struct ChmodForm {
+    path: String,
+    mode: String,
+    error: Option<String>,
+}
+
 impl SessionForm {
     /// A new entry, defaulting to SSH (the common case), port 22 prefilled.
     fn new_ssh() -> Self {
@@ -1180,6 +1325,10 @@ impl SessionForm {
             },
             password: String::new(),
             key: session.key.clone(),
+            // Blank on edit keeps the stored secret (same rule as `password`).
+            key_passphrase: String::new(),
+            proxy_command: session.proxy_command.clone(),
+            agent_forward: session.agent_forward,
             sftp: session.sftp,
             one_key: session.one_key.clone(),
             error: None,
@@ -1208,14 +1357,14 @@ impl SessionForm {
 }
 
 impl TermApp {
-    /// Active session; tabs are always filled except right after the last one closes.
+    /// Session behind the active pane; tabs are always filled except right after the last closes.
     fn session(&mut self) -> &mut Box<dyn Session> {
-        &mut self.tabs[self.active].session
+        &mut self.tabs[self.active].active_mut().session
     }
 
-    /// Grid of the active tab; the guard stays locked while in use.
+    /// Grid of the active pane; the guard stays locked while in use.
     fn screen(&self) -> std::sync::MutexGuard<'_, Screen> {
-        self.tabs[self.active].screen.lock().unwrap()
+        self.tabs[self.active].active().screen.lock().unwrap()
     }
 
     /// Host snapshot for the script engine; refreshed whenever the statusbar recomputes.
@@ -1404,7 +1553,23 @@ impl TermApp {
                 Some(MenuCommand::Settings)
             }
             "Application.PasswordManager" => Some(MenuCommand::PasswordManager),
+            "Terminal.ReconnectSession" => Some(MenuCommand::Reconnect),
             "Application.SwitchProfile" | "Application.NewProfile" => Some(MenuCommand::Profiles),
+            "Mux.SplitPaneRight" => Some(MenuCommand::SplitPane(crate::panes::Split::Right)),
+            "Mux.SplitPaneLeft" => Some(MenuCommand::SplitPane(crate::panes::Split::Left)),
+            "Mux.SplitPaneUp" => Some(MenuCommand::SplitPane(crate::panes::Split::Up)),
+            "Mux.SplitPaneDown" => Some(MenuCommand::SplitPane(crate::panes::Split::Down)),
+            "Mux.SelectPaneLeft" => Some(MenuCommand::SelectPane(crate::panes::Side::Left)),
+            "Mux.SelectPaneRight" => Some(MenuCommand::SelectPane(crate::panes::Side::Right)),
+            "Mux.SelectPaneAbove" => Some(MenuCommand::SelectPane(crate::panes::Side::Up)),
+            "Mux.SelectPaneBelow" => Some(MenuCommand::SelectPane(crate::panes::Side::Down)),
+            "Mux.SwapPaneLeft" => Some(MenuCommand::SwapPane(crate::panes::Side::Left)),
+            "Mux.SwapPaneRight" => Some(MenuCommand::SwapPane(crate::panes::Side::Right)),
+            "Mux.SwapPaneUp" => Some(MenuCommand::SwapPane(crate::panes::Side::Up)),
+            "Mux.SwapPaneDown" => Some(MenuCommand::SwapPane(crate::panes::Side::Down)),
+            "Mux.TogglePaneZoom" => Some(MenuCommand::ZoomPane),
+            "Mux.KillPane" => Some(MenuCommand::ClosePane),
+            "Mux.RenamePane" => Some(MenuCommand::RenamePane),
             _ if id.starts_with("Window.FullScreen") || id == "Window.ToggleFullScreen" => {
                 Some(MenuCommand::FullScreen(self.fullscreen))
             }
@@ -1453,11 +1618,37 @@ impl TermApp {
             MenuCommand::Zoom(factor) => self.set_zoom(ctx, factor),
             MenuCommand::Settings => self.settings_open = true,
             MenuCommand::PasswordManager => self.passwords_open = true,
+            MenuCommand::Reconnect => {
+                let (columns, rows) = {
+                    let screen = self.screen();
+                    (screen.columns() as u16, screen.screen_lines() as u16)
+                };
+                let result = self.session().reconnect(columns, rows);
+                self.status_line = match result {
+                    Ok(()) => self.tr(L::ReconnectDone).to_owned(),
+                    Err(error) => format!("{}: {error}", self.tr(L::ReconnectFailed)),
+                };
+                self.status_at = Instant::now();
+            }
             MenuCommand::Profiles => {
                 self.profiles = Profile::names();
                 self.profiles_open = true;
             }
             MenuCommand::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            MenuCommand::SplitPane(side) => self.split_pane(side, ctx),
+            MenuCommand::SelectPane(side) => self.select_pane(side),
+            MenuCommand::SwapPane(side) => self.swap_pane(side),
+            MenuCommand::ZoomPane => {
+                let tab = &mut self.tabs[self.active];
+                tab.panes.zoom(tab.active_pane);
+            }
+            MenuCommand::ClosePane => self.close_pane(ctx),
+            MenuCommand::RenamePane => {
+                let tab = &self.tabs[self.active];
+                let title = tab.panes.title(tab.active_pane).unwrap_or_default().to_owned();
+                self.pane_rename = Some(title);
+                self.pane_error = None;
+            }
             MenuCommand::SelectAll => {
                 let (rows, columns) = {
                     let screen = self.screen();
@@ -2282,6 +2473,13 @@ impl TermApp {
                         self.open_new_session_form();
                     }
 
+                    if icon_button(ui, Icon::SplitVertical, false, 13.0)
+                        .on_hover_text(t(lang, L::SplitRight))
+                        .clicked()
+                    {
+                        self.split_pane(crate::panes::Split::Right, ctx);
+                    }
+
                     // Empty space right of the tabs drags the window.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let drag = ui.available_rect_before_wrap();
@@ -2315,6 +2513,7 @@ impl TermApp {
                 ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
             });
     }
+
     /// Left sidebar (MobaXterm style): a vertical icon rail + the active pane.
     fn side_bar(&mut self, ctx: &egui::Context) {
         if !self.sidebar_open {
@@ -2593,7 +2792,79 @@ impl TermApp {
         }
     }
 
-    /// Apply + persist the whole-window zoom (`text.zoomFactor`).
+    /// Area the panes of the active tab occupy; filled by `terminal_body` each frame so
+    /// split/select/swap use the same geometry the user sees.
+    fn pane_area(&self) -> Rect {
+        self.pane_area
+    }
+
+    /// Split the active pane, opening a second session of the same kind as the tab's first.
+    ///
+    /// Only local shell tabs can do this: an SSH/telnet tab has no credentials to replay.
+    fn split_pane(&mut self, side: crate::panes::Split, ctx: &egui::Context) {
+        let Some(spawn) = &self.spawn else {
+            self.show_status(self.tr(L::SplitNeedsShell));
+            return;
+        };
+        let area = self.pane_area();
+        let tab = &mut self.tabs[self.active];
+        let at = tab.active_pane;
+        let Some(id) = tab.panes.split(at, side, area) else {
+            self.show_status(self.tr(L::SplitTooSmall));
+            return;
+        };
+        // The new shell starts where the split pane's shell is, so `ls` matches.
+        let cwd = tab
+            .view(at)
+            .map(|view| view.screen.lock().unwrap().events().cwd())
+            .filter(|cwd| !cwd.is_empty());
+        match spawn(cwd) {
+            Ok(session) => {
+                tab.views.push(View::new(id, session));
+                tab.active_pane = id;
+            }
+            Err(error) => {
+                // No session: drop the pane again, or the tab would draw a blank grid.
+                tab.panes.remove(id);
+                self.show_status(&error);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Move the keyboard to the neighbouring pane (`Mux.SelectPane*`).
+    fn select_pane(&mut self, side: crate::panes::Side) {
+        let area = self.pane_area();
+        let tab = &mut self.tabs[self.active];
+        let at = tab.active_pane;
+        if let Some(next) = tab.panes.neighbor(area, at, side) {
+            tab.active_pane = next;
+        }
+    }
+
+    /// Exchange the active pane with its neighbour, so the two viewers trade places.
+    fn swap_pane(&mut self, side: crate::panes::Side) {
+        let area = self.pane_area();
+        let tab = &mut self.tabs[self.active];
+        let at = tab.active_pane;
+        let Some(other) = tab.panes.neighbor(area, at, side) else {
+            return;
+        };
+        tab.panes.swap(at, other);
+    }
+
+    /// Close the active pane; the last pane closes the whole tab.
+    fn close_pane(&mut self, ctx: &egui::Context) {
+        let tab = &mut self.tabs[self.active];
+        let at = tab.active_pane;
+        if !tab.panes.remove(at) {
+            self.close_tab(self.active, ctx);
+            return;
+        }
+        tab.views.retain(|view| view.id != at);
+        let fallback = tab.panes.panes()[0].id;
+        tab.active_pane = fallback;
+    }
     fn set_zoom(&mut self, ctx: &egui::Context, factor: f32) {
         self.zoom = clamp_zoom(factor);
         ctx.set_zoom_factor(self.zoom);
@@ -2725,6 +2996,24 @@ impl TermApp {
                                         .desired_width(240.0),
                                 );
                             });
+                            form_row(ui, t(lang, L::KeyPassphrase), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.key_passphrase)
+                                        .password(true)
+                                        .hint_text(t(lang, L::KeyPassphraseHint))
+                                        .desired_width(240.0),
+                                );
+                            });
+                            form_row(ui, t(lang, L::ProxyCommand), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.proxy_command)
+                                        .hint_text(t(lang, L::ProxyCommandHint))
+                                        .desired_width(240.0),
+                                );
+                            });
+                            form_row(ui, t(lang, L::AgentForward), |ui| {
+                                ui.checkbox(&mut form.agent_forward, t(lang, L::AgentForwardNote));
+                            });
                         }
                         form_row(ui, t(lang, L::Label), |ui| {
                             let hint = if form.host.trim().is_empty() {
@@ -2796,7 +3085,9 @@ impl TermApp {
         }
         // Bad key path or a `.pub` file: fail here, with a readable message.
         if kind == SessionKind::Ssh && !form.key.trim().is_empty() {
-            crate::ssh::validate_identity(form.key.trim())?;
+            let passphrase =
+                (!form.key_passphrase.is_empty()).then_some(form.key_passphrase.as_str());
+            crate::ssh::validate_identity(form.key.trim(), passphrase)?;
         }
         if form.uuid.is_empty() {
             form.uuid = crate::session::store::uuid();
@@ -2827,6 +3118,13 @@ impl TermApp {
             user: form.user.trim().to_owned(),
             term: "xterm-256color".to_owned(),
             key: form.key.trim().to_owned(),
+            key_passphrase: String::new(),
+            proxy_command: if kind == SessionKind::Ssh {
+                form.proxy_command.trim().to_owned()
+            } else {
+                String::new()
+            },
+            agent_forward: form.agent_forward && kind == SessionKind::Ssh,
             sftp: form.sftp && kind == SessionKind::Ssh,
             password: String::new(),
             // Only SSH carries credentials; the name points at `terminal/onekeys.config`.
@@ -2851,6 +3149,14 @@ impl TermApp {
             }
         }
 
+        // An encrypted key: seal the passphrase like a password, never into JSON.
+        if kind == SessionKind::Ssh && !form.key_passphrase.is_empty() {
+            let path = format!("terminal/session.{}.keypassphrase", session.uuid);
+            if let Ok(stored) = self.seal(&path, &form.key_passphrase) {
+                session.key_passphrase = stored;
+            }
+        }
+
         match self.sessions.iter_mut().find(|s| s.uuid == session.uuid) {
             Some(existing) => {
                 // Blank password on Edit keeps the stored secret.
@@ -2862,6 +3168,11 @@ impl TermApp {
                     {
                         session.password = pending.password.clone();
                     }
+                }
+                if session.key_passphrase.is_empty()
+                    && existing.key_passphrase.starts_with("{cipher}")
+                {
+                    session.key_passphrase = existing.key_passphrase.clone();
                 }
                 *existing = session;
             }
@@ -2932,21 +3243,113 @@ impl TermApp {
         }
     }
 
-    /// Remote pane: list `path` over SFTP for the active tab (no-op for local tabs).
+    /// Queue one transfer in the active tab; `None` when the tab has no SFTP client.
+    fn enqueue(&mut self, name: String, op: crate::sftp::Op, local: std::path::PathBuf, remote: String, dir: bool) {
+        let Some(queue) = self.tabs[self.active].queue.clone() else {
+            return;
+        };
+        let kind = match (op, dir) {
+            (crate::sftp::Op::Upload, false) => crate::sftp::JobKind::Upload(local.clone()),
+            (crate::sftp::Op::Upload, true) => crate::sftp::JobKind::UploadTree(local.clone()),
+            (crate::sftp::Op::Download, false) => crate::sftp::JobKind::Download(local.clone()),
+            (crate::sftp::Op::Download, true) => crate::sftp::JobKind::DownloadTree(local.clone()),
+        };
+        queue.push(crate::sftp::Job {
+            name,
+            op,
+            local,
+            remote,
+            kind,
+            state: Arc::new(crate::sftp::JobState::default()),
+            started: false,
+            outcome: None,
+        });
+    }
+
+    /// Transfer list inside the Remote pane: progress, pause/resume, cancel, clear.
+    fn ui_transfers(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let Some(queue) = self.tabs[self.active].queue.clone() else {
+            return;
+        };
+        let jobs = queue.snapshot();
+        let running = queue.active();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} ({running})", t(lang, L::Transfers))).strong());
+            if icon_small_button(ui, Icon::Trash, 12.0)
+                .on_hover_text(t(lang, L::ClearFinished))
+                .clicked()
+            {
+                queue.clear_finished();
+            }
+            if running > 0
+                && ui
+                    .small_button(t(lang, L::CancelTransfer))
+                    .on_hover_text(t(lang, L::CancelTransferTip))
+                    .clicked()
+            {
+                queue.cancel_all();
+            }
+        });
+        if jobs.is_empty() {
+            return;
+        }
+        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+            for job in &jobs {
+                let state = &job.state;
+                let done = state.bytes();
+                let total = state.total();
+                let (text, color) = match job.phase() {
+                    crate::sftp::JobPhase::Queued => (t(lang, L::PhaseQueued), Color32::GRAY),
+                    crate::sftp::JobPhase::Running => (t(lang, L::PhaseRunning), Color32::LIGHT_BLUE),
+                    crate::sftp::JobPhase::Paused => (t(lang, L::PhasePaused), Color32::YELLOW),
+                    crate::sftp::JobPhase::Done => (t(lang, L::PhaseDone), Color32::LIGHT_GREEN),
+                    crate::sftp::JobPhase::Cancelled => (t(lang, L::PhaseCancelled), Color32::GRAY),
+                    crate::sftp::JobPhase::Failed => (t(lang, L::PhaseFailed), Color32::LIGHT_RED),
+                };
+                let arrow = if job.op == crate::sftp::Op::Upload { "↑" } else { "↓" };
+                let label = if total > 0 {
+                    format!("{arrow} {} — {} / {} — {text}", job.name, human_size(done), human_size(total))
+                } else {
+                    format!("{arrow} {} — {} — {text}", job.name, human_size(done))
+                };
+                ui.horizontal(|ui| {
+                    if total > 0 && !matches!(job.phase(), crate::sftp::JobPhase::Done) {
+                        let fraction = done as f32 / total as f32;
+                        ui.add(egui::ProgressBar::new(fraction).desired_width(120.0).text(short_path(&job.remote)));
+                    }
+                    ui.colored_label(color, label);
+                    if state.cancelled() {
+                        return;
+                    }
+                    let paused = state.paused();
+                    let tip = if paused { t(lang, L::ResumeTransfer) } else { t(lang, L::PauseTransfer) };
+                    if icon_small_button(ui, if paused { Icon::Play } else { Icon::Pause }, 12.0)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        state.set_paused(!paused);
+                    }
+                    if icon_small_button(ui, Icon::Trash, 12.0).clicked() {
+                        state.cancel();
+                    }
+                });
+            }
+        });
+    }
+
+
     fn refresh_remote(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
         tab.remote_loaded = true;
-        let Some(client) = tab.remote.as_ref() else {
+        let Some(client) = tab.remote.clone() else {
             return;
         };
         match client.list(&tab.remote_path) {
             Ok(entries) => {
-                tab.remote_entries = entries
-                    .into_iter()
-                    .map(|entry| (entry.name, entry.dir, entry.size))
-                    .collect();
+                tab.remote_entries = entries;
                 tab.remote_error = None;
             }
             Err(error) => tab.remote_error = Some(error.to_string()),
@@ -3018,27 +3421,32 @@ impl TermApp {
         }
 
         let mut action = None;
-        // A context-menu pick (or a plain click) on one row: `(name, is_dir, action)`.
+        // A context-menu pick (or a plain click) on one row: `(entry, action)`.
         let mut menu_row = None;
         let entries = self.tabs[self.active].remote_entries.clone();
         let root = self.tabs[self.active].remote_path.clone();
         let menu_open = self.remote_menu.clone();
         // No height cap: the listing fills the pane, and long names truncate instead of wrapping.
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for (name, is_dir, size) in &entries {
-                let icon = if *is_dir { Icon::Explorer } else { Icon::File };
-                let text = if *is_dir {
+            for entry in &entries {
+                let (name, is_dir, size) = (&entry.name, entry.dir, entry.size);
+                let icon = if is_dir { Icon::Explorer } else { Icon::File };
+                let text = if is_dir {
                     name.clone()
                 } else {
-                    format!("{name}  {}", human_size(*size))
+                    format!("{name}  {}  {}", human_size(size), crate::sftp::mode_string(entry.mode))
                 };
                 let open = menu_open.as_deref() == Some(name.as_str());
                 let response = icon_selectable(ui, icon, &text, open, name);
                 let mut picked = None;
                 // Right-click menu: the CRUD the remote pane needs (download included).
                 response.context_menu(|ui| {
-                    if !*is_dir && ui.button(t(lang, L::Download)).clicked() {
+                    if ui.button(t(lang, L::Download)).clicked() {
                         picked = Some(RemoteAction::Download);
+                        ui.close();
+                    }
+                    if ui.button(t(lang, L::Permissions)).clicked() {
+                        picked = Some(RemoteAction::Chmod);
                         ui.close();
                     }
                     if ui.button(t(lang, L::Rename)).clicked() {
@@ -3057,7 +3465,7 @@ impl TermApp {
                     picked = Some(RemoteAction::Open);
                 }
                 if let Some(picked) = picked {
-                    action = Some((name.clone(), *is_dir, picked));
+                    action = Some((entry.clone(), picked));
                 }
             }
             if entries.is_empty() {
@@ -3068,22 +3476,33 @@ impl TermApp {
         if let Some(name) = menu_row {
             self.remote_menu = Some(name);
         }
-        if let Some((name, is_dir, picked)) = action {
+        if let Some((entry, picked)) = action {
             self.remote_menu = None;
-            let path = crate::sftp::join(&root, &name);
+            let path = crate::sftp::join(&root, &entry.name);
             match picked {
-                RemoteAction::Open | RemoteAction::Download if is_dir => navigate = Some(path),
-                RemoteAction::Open | RemoteAction::Download => self.open_download_form(&path),
+                RemoteAction::Open if entry.dir => navigate = Some(path),
+                RemoteAction::Open => self.open_download_form(&path),
+                RemoteAction::Download => {
+                    // The whole folder goes recursively into the default download dir.
+                    self.download_entry(&path, &entry)
+                }
+                RemoteAction::Chmod => {
+                    self.chmod_form = Some(ChmodForm {
+                        path,
+                        mode: crate::sftp::mode_string(entry.mode),
+                        error: None,
+                    });
+                }
                 RemoteAction::Rename => {
                     self.rename_form = Some(RenameForm {
                         path,
-                        name,
+                        name: entry.name,
                         error: None,
                         focus: true,
                     });
                 }
                 RemoteAction::Delete => {
-                    self.delete_form = Some(DeleteForm { path, dir: is_dir });
+                    self.delete_form = Some(DeleteForm { path, dir: entry.dir });
                 }
             }
         }
@@ -3091,6 +3510,22 @@ impl TermApp {
             self.tabs[self.active].remote_path = target;
             self.refresh_remote();
         }
+        ui.separator();
+        self.ui_transfers(ui);
+    }
+
+    /// Queue a download of one entry; a folder is fetched recursively into `~/Downloads/neoterm`.
+    fn download_entry(&mut self, remote: &str, entry: &crate::sftp::Entry) {
+        let Some(folder) = Self::default_download_dir() else {
+            self.show_status(self.tr(L::DownloadFailedNoHome));
+            return;
+        };
+        let local = folder.join(&entry.name);
+        let name = entry.name.clone();
+        self.enqueue(name, crate::sftp::Op::Download, local, remote.to_owned(), entry.dir);
+        let shown = short_path(&folder.to_string_lossy());
+        let message = crate::lang::fill(self.lang, L::QueuedDownload, &[remote, &shown]);
+        self.show_status(&message);
     }
 
     /// Open the download dialog for one remote file, prefilled with its name.
@@ -3177,29 +3612,16 @@ impl TermApp {
         });
     }
 
-    /// Upload `local` into the tab's `remote_folder` (SFTP `put`).
+    /// Upload `local` into the tab's `remote_folder` (SFTP `put`); a folder goes recursively.
     fn upload_file(&mut self, local: &std::path::Path) {
         let folder = self.tabs[self.active].remote_folder.clone();
         let remote = crate::sftp::upload_target(&folder, local);
         let name = remote.rsplit('/').next().unwrap_or("upload").to_owned();
-        let result = match self.tabs[self.active].remote.as_ref() {
-            Some(client) => client.upload(local, &remote),
-            None => return,
-        };
-        match result {
-            Ok(report) => {
-                let shown = short_path(&folder);
-                let size = human_size(report.bytes);
-                let message = crate::lang::fill(self.lang, L::Uploaded, &[&name, &shown, &size]);
-                self.show_status(&message);
-                self.refresh_remote();
-            }
-            Err(error) => {
-                let detail = format!("{name}: {error}");
-                let message = crate::lang::fill(self.lang, L::UploadFailed, &[&detail]);
-                self.show_status(&message);
-            }
-        }
+        let dir = local.is_dir();
+        self.enqueue(name.clone(), crate::sftp::Op::Upload, local.to_path_buf(), remote, dir);
+        let shown = short_path(&folder);
+        let message = crate::lang::fill(self.lang, L::QueuedUpload, &[&name, &shown]);
+        self.show_status(&message);
     }
 
     /// Upload dialog: type a local path or paste one, then write it into the remote folder.
@@ -3294,22 +3716,12 @@ impl TermApp {
             .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"))
     }
 
-    /// Download `remote` to a local path (SFTP `get`).
+    /// Download `remote` to a local path (SFTP `get`); rows land in the Transfers list.
     fn download_file(&mut self, remote: &str, local: &std::path::Path) {
         let name = remote.rsplit('/').next().unwrap_or("download").to_owned();
-        let result = match self.tabs[self.active].remote.as_ref() {
-            Some(client) => client.download(remote, local),
-            None => return,
-        };
+        self.enqueue(name.clone(), crate::sftp::Op::Download, local.to_path_buf(), remote.to_owned(), false);
         let shown = short_path(&local.to_string_lossy());
-        let message = match result {
-            Ok(report) => crate::lang::fill(
-                self.lang,
-                L::Downloaded,
-                &[&name, &human_size(report.bytes), &shown],
-            ),
-            Err(error) => crate::lang::fill(self.lang, L::DownloadFailed, &[&error.to_string()]),
-        };
+        let message = crate::lang::fill(self.lang, L::QueuedDownload, &[remote, &shown]);
         self.show_status(&message);
     }
 
@@ -3528,6 +3940,67 @@ impl TermApp {
         }
     }
 
+    /// `Mux.RenamePane`: one line for the active pane's header.
+    fn pane_rename_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut name) = self.pane_rename.clone() else {
+            return;
+        };
+        let mut submit = false;
+        let mut error = self.pane_error.clone();
+        egui::Window::new(t(lang, L::RenamePane))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut name).desired_width(240.0),
+                );
+                // The only other widgets are buttons, so always grabbing focus is fine.
+                field.request_focus();
+                if let Some(error) = &error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.pane_rename = None;
+                        }
+                    });
+                });
+                let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                if escape {
+                    self.pane_rename = None;
+                } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+            });
+        if !submit {
+            if self.pane_rename.is_some() {
+                self.pane_rename = Some(name);
+                self.pane_error = error;
+            }
+            return;
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            error = Some(t(lang, L::NameInvalid).to_owned());
+            self.pane_rename = Some(name);
+            self.pane_error = error;
+            return;
+        }
+        let tab = &mut self.tabs[self.active];
+        let id = tab.active_pane;
+        tab.panes.set_title(id, trimmed.to_owned());
+        self.pane_rename = None;
+        self.pane_error = None;
+    }
+
     /// New-folder dialog: one name created inside the folder the pane shows.
     fn new_folder_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
@@ -3606,6 +4079,74 @@ impl TermApp {
                 // Write the typing back; `is_some` keeps Cancel from reopening the dialog.
                 if self.new_folder_form.is_some() {
                     self.new_folder_form = Some(form);
+                }
+            });
+    }
+
+    /// Permissions dialog: type a `chmod` string, apply it with `set_metadata`.
+    fn chmod_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut form) = self.chmod_form.clone() else {
+            return;
+        };
+        let mut submit = false;
+        egui::Window::new(t(lang, L::Permissions))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(short_path(&form.path)).on_hover_text(&form.path);
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.mode)
+                        .hint_text("755")
+                        .desired_width(120.0),
+                );
+                ui.small(t(lang, L::PermissionsHint));
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.chmod_form = None;
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.chmod_form = None;
+                    return;
+                }
+                if submit {
+                    let Some(mode) = crate::sftp::parse_mode(&form.mode) else {
+                        form.error = Some(t(lang, L::PermissionsInvalid).to_owned());
+                        self.chmod_form = Some(form);
+                        return;
+                    };
+                    let result = match self.tabs[self.active].remote.as_ref() {
+                        Some(client) => client.set_mode(&form.path, mode),
+                        None => return,
+                    };
+                    let shown = short_path(&form.path);
+                    let text = format!("0{mode:o}");
+                    let message = match result {
+                        Ok(()) => crate::lang::fill(self.lang, L::PermissionsSet, &[&text, &shown]),
+                        Err(error) => crate::lang::fill(self.lang, L::PermissionsFailed, &[&error.to_string()]),
+                    };
+                    self.show_status(&message);
+                    self.chmod_form = None;
+                    self.refresh_remote();
+                    return;
+                }
+                if self.chmod_form.is_some() {
+                    self.chmod_form = Some(form);
                 }
             });
     }
@@ -4226,6 +4767,7 @@ impl TermApp {
             || self.upload_form.is_some()
             || self.download_form.is_some()
             || self.rename_form.is_some()
+            || self.pane_rename.is_some()
             || self.delete_form.is_some()
             || self.new_folder_form.is_some()
             || self.picker.is_some()
@@ -4364,6 +4906,7 @@ impl TermApp {
             pending_paste: None,
             // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
             zoom: 1.0,
+            pane_area: Rect::NOTHING,
             settings,
             settings_open: open_settings,
             capture: None,
@@ -4378,8 +4921,11 @@ impl TermApp {
             last_local_dir: std::env::var("HOME").unwrap_or_default(),
             download_form: None,
             rename_form: None,
+            pane_rename: None,
+            pane_error: None,
             delete_form: None,
             new_folder_form: None,
+            chmod_form: None,
             remote_menu: None,
             profiles_open: false,
             profiles: Vec::new(),
@@ -4405,6 +4951,11 @@ impl TermApp {
             .and_then(|value| value.parse().ok())
             .unwrap_or(stored);
         app.set_zoom(&cc.egui_ctx, initial);
+        // `NEOTERM_SPLIT=right|down|left|up`: split at startup (pane-layout snapshots).
+        if let Some(side) = std::env::var("NEOTERM_SPLIT").ok().as_deref().and_then(split_of) {
+            app.pane_area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
+            app.split_pane(side, &cc.egui_ctx);
+        }
         // `NEOTERM_SESSION_FORM=1`: open the New Session dialog at startup (used for snapshots).
         if std::env::var("NEOTERM_SESSION_FORM").is_ok() {
             app.open_new_session_form();
@@ -4427,11 +4978,11 @@ impl TermApp {
         self.font = FontId::monospace(self.settings.font_size);
         self.idle = Duration::from_secs_f32(self.settings.relock_idle);
         self.sidebar_open = self.settings.sidebar;
+        let scrollback = self.settings.scrollback;
         for tab in &self.tabs {
-            tab.screen
-                .lock()
-                .unwrap()
-                .set_history(self.settings.scrollback);
+            for view in &tab.views {
+                view.screen.lock().unwrap().set_history(scrollback);
+            }
         }
         // egui's own text cursor blink; the terminal cursor blinks from `settings.caret_blink`.
         ctx.style_mut(|style| style.visuals.text_cursor.blink = self.settings.caret_blink);
@@ -4651,6 +5202,26 @@ impl eframe::App for TermApp {
             return;
         }
 
+        // Ctrl+Shift+E/O/X: split the active pane right/down, close it (dialogs keep their keys).
+        if !self.dialog_open() {
+            let pane_keys = ctx.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::E),
+                    i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::O),
+                    i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::X),
+                )
+            });
+            if pane_keys.0 {
+                self.split_pane(crate::panes::Split::Right, ctx);
+            }
+            if pane_keys.1 {
+                self.split_pane(crate::panes::Split::Down, ctx);
+            }
+            if pane_keys.2 {
+                self.close_pane(ctx);
+            }
+        }
+
         self.menu_bar(ctx);
         self.tab_bar(ctx);
         self.side_bar(ctx);
@@ -4713,7 +5284,7 @@ impl eframe::App for TermApp {
 
         // Answer engine requests (OSC 52/size/color) + apply OSC 52 writes.
         {
-            let screen = Arc::clone(&self.tabs[self.active].screen);
+            let screen = Arc::clone(&self.tabs[self.active].active().screen);
             let mut writer = SessionWriter(self.session());
             service_engine(&screen, &mut writer);
         }
@@ -4736,6 +5307,8 @@ impl eframe::App for TermApp {
         self.rename_dialog(ctx);
         self.delete_dialog(ctx);
         self.new_folder_dialog(ctx);
+        self.chmod_dialog(ctx);
+        self.pane_rename_dialog(ctx);
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
@@ -4743,32 +5316,210 @@ impl eframe::App for TermApp {
         }
         self.status_bar(ctx);
 
-        let palette_bg = self.palette.bg;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(palette_bg))
-            .show(ctx, |ui| {
-                let area = ui.max_rect();
-                // The grid leaves a right strip for the scrollbar so columns stay stable.
-                let grid = Rect::from_min_max(
-                    area.min,
-                    Pos2::new((area.max.x - SCROLLBAR_WIDTH).max(area.min.x), area.max.y),
-                );
-                let columns = ((grid.width() / cell_w).floor() as usize).max(2);
-                let rows = ((grid.height() / cell_h).floor() as usize).max(1);
-                let stale = {
-                    let screen = self.screen();
-                    screen.columns() != columns || screen.screen_lines() != rows
-                };
-                if stale {
-                    let _ = self.session().resize(columns as u16, rows as u16);
-                }
-                self.paint(ui, area, grid, cell_w, cell_h);
-                self.pointer(ui, area, grid, cell_w, cell_h, mode);
-            });
+        self.terminal_body(ctx, cell_w, cell_h, mode);
 
         // ponytail: repaint at 60fps; switch to a reader-thread wake-up if CPU is wasteful.
         ctx.request_repaint_after(Duration::from_millis(16));
     }
+}
+
+impl TermApp {
+    /// Terminal body: resize every pane, paint the grids + headers, then route input.
+    fn terminal_body(&mut self, ctx: &egui::Context, cell_w: f32, cell_h: f32, mode: TermMode) {
+        // `CentralPanel` shows into exactly this rect, and `Mux.*` needs it before its own frame.
+        let area = ctx.available_rect();
+        self.pane_area = area;
+        let rects = self.tabs[self.active].panes.rects(area);
+
+        // Shells first: a pane that shrank must tell its PTY before the next paint.
+        for (id, rect) in &rects {
+            let grid = pane_grid(*rect);
+            let columns = ((grid.width() / cell_w).floor() as usize).max(2) as u16;
+            let rows = ((grid.height() / cell_h).floor() as usize).max(1) as u16;
+            let Some(view) = self.tabs[self.active].view_mut(*id) else {
+                continue;
+            };
+            let stale = {
+                let screen = view.screen.lock().unwrap();
+                screen.columns() != columns as usize || screen.screen_lines() != rows as usize
+            };
+            if stale {
+                let _ = view.session.resize(columns, rows);
+            }
+        }
+
+        let mut split: Option<crate::panes::Split> = None;
+        let mut close: Option<usize> = None;
+        let mut ratios: Vec<(usize, f32)> = Vec::new();
+        let palette_bg = self.palette.bg;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(palette_bg))
+            .show(ctx, |ui| {
+                let focused = self.tabs[self.active].active_pane;
+                // Arc clones keep the borrow of `tab` short: `pointer` needs `&mut self`.
+                let screens: Vec<(usize, Rect, Arc<Mutex<Screen>>)> = rects
+                    .iter()
+                    .filter_map(|(id, rect)| {
+                        let view = self.tabs[self.active].view(*id)?;
+                        Some((*id, *rect, Arc::clone(&view.screen)))
+                    })
+                    .collect();
+                for (id, rect, screen) in &screens {
+                    let grid = pane_grid(*rect);
+                    let guard = screen.lock().unwrap();
+                    self.paint(ui, *rect, grid, cell_w, cell_h, &guard, *id == focused);
+                    drop(guard);
+                    Self::pane_header(
+                        ui,
+                        *rect,
+                        &self.tabs[self.active],
+                        *id,
+                        focused,
+                        self.lang,
+                        &mut split,
+                        &mut close,
+                    );
+                }
+                ratios = self.tabs[self.active]
+                    .panes
+                    .dividers(area)
+                    .iter()
+                    .filter_map(|divider| divider_drag(ui, divider))
+                    .collect();
+                // Input goes to the focused pane only; the other panes stay live but silent.
+                if !self.dialog_open()
+                    && let Some((_, rect)) = rects.iter().find(|(id, _)| *id == focused)
+                {
+                    let grid = pane_grid(*rect);
+                    self.pointer(ui, focused, *rect, grid, cell_w, cell_h, mode);
+                }
+            });
+
+        for (index, ratio) in ratios {
+            self.tabs[self.active].panes.set_ratio(index, ratio);
+        }
+        if let Some(id) = close {
+            self.tabs[self.active].active_pane = id;
+            self.close_pane(ctx);
+            return;
+        }
+        if let Some(side) = split {
+            self.split_pane(side, ctx);
+        }
+    }
+}
+
+/// Grid area of a pane: below the header, minus the scrollbar strip on the right.
+fn pane_grid(rect: Rect) -> Rect {
+    Rect::from_min_max(
+        rect.min + Vec2::new(0.0, HEADER_HEIGHT),
+        Pos2::new((rect.max.x - SCROLLBAR_WIDTH).max(rect.min.x), rect.max.y),
+    )
+}
+
+impl TermApp {
+    /// One pane header: title, focus underline, and the split/close buttons.
+    #[allow(clippy::too_many_arguments)]
+    fn pane_header(
+        ui: &mut egui::Ui,
+        rect: Rect,
+        tab: &Tab,
+        id: usize,
+        focused: usize,
+        lang: Lang,
+        split: &mut Option<crate::panes::Split>,
+        close: &mut Option<usize>,
+    ) {
+        let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_HEIGHT));
+        let pane = tab.panes.panes().iter().find(|pane| pane.id == id);
+        let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
+        let color = pane
+            .and_then(|pane| pane.color)
+            .map_or_else(|| ui.visuals().weak_text_color(), |(r, g, b)| Color32::from_rgb(r, g, b));
+        ui.painter().text(
+            bar.min + Vec2::new(4.0, 0.0),
+            Align2::LEFT_TOP,
+            short_path(&title),
+            FontId::proportional(11.0),
+            color,
+        );
+        if id == focused {
+            ui.painter().line_segment(
+                [bar.left_bottom(), bar.right_bottom()],
+                Stroke::new(1.0, ui.visuals().selection.bg_fill),
+            );
+        }
+
+        let mut x = bar.max.x;
+        let mut slot = |ui: &mut egui::Ui, icon: Icon| {
+            x -= HEADER_HEIGHT;
+            let hit = Rect::from_min_size(Pos2::new(x, bar.min.y), Vec2::splat(HEADER_HEIGHT));
+            let response = ui.interact(hit, ui.id().with((id, icon as usize)), egui::Sense::click());
+            let tint = if response.hovered() {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            icon.paint(ui.painter(), hit, tint, 10.0);
+            response
+        };
+        // Drawn right to left, so close sits at the pane's right edge.
+        if slot(ui, Icon::Close)
+            .on_hover_text(t(lang, L::ClosePane))
+            .clicked()
+        {
+            *close = Some(id);
+        }
+        if slot(ui, Icon::SplitHorizontal)
+            .on_hover_text(t(lang, L::SplitDown))
+            .clicked()
+        {
+            *split = Some(crate::panes::Split::Down);
+        }
+        if slot(ui, Icon::SplitVertical)
+            .on_hover_text(t(lang, L::SplitRight))
+            .clicked()
+        {
+            *split = Some(crate::panes::Split::Right);
+        }
+    }
+}
+
+/// Draggable divider: the new ratio for its branch while the drag is live.
+fn divider_drag(ui: &mut egui::Ui, divider: &crate::panes::Divider) -> Option<(usize, f32)> {
+    let gap = crate::panes::GAP;
+    let rect = if divider.side_by_side {
+        Rect::from_min_max(
+            Pos2::new(divider.pos - gap, divider.start),
+            Pos2::new(divider.pos + gap, divider.end),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(divider.start, divider.pos - gap),
+            Pos2::new(divider.end, divider.pos + gap),
+        )
+    };
+    let response = ui.interact(
+        rect,
+        ui.id().with(("divider", divider.index)),
+        egui::Sense::click_and_drag(),
+    );
+    if response.hovered() || response.dragged() {
+        let cursor = if divider.side_by_side {
+            egui::CursorIcon::ResizeHorizontal
+        } else {
+            egui::CursorIcon::ResizeVertical
+        };
+        ui.ctx().set_cursor_icon(cursor);
+    }
+    if !response.dragged() {
+        return None;
+    }
+    let pointer = response.interact_pointer_pos()?;
+    let span = (divider.end - divider.start).max(1.0);
+    let along = if divider.side_by_side { pointer.x } else { pointer.y };
+    Some((divider.index, ((along - divider.start) / span).clamp(0.05, 0.95)))
 }
 
 impl TermApp {
@@ -4791,10 +5542,20 @@ impl TermApp {
         });
     }
 
-    fn paint(&self, ui: &egui::Ui, area: Rect, grid: Rect, cell_w: f32, cell_h: f32) {
+    /// Draw one pane's grid; `focused` = the pane owning the keyboard (cursor + find mark).
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        area: Rect,
+        grid: Rect,
+        cell_w: f32,
+        cell_h: f32,
+        screen: &Screen,
+        focused: bool,
+    ) {
         let rect = grid;
         let painter = ui.painter();
-        let screen = self.screen();
         let columns = screen.columns();
 
         for row in 0..screen.screen_lines() {
@@ -4868,7 +5629,7 @@ impl TermApp {
                 selection_color(),
             );
         }
-        if let Some(range) = self.find_range {
+        if focused && let Some(range) = self.find_range {
             Self::highlight(
                 painter,
                 grid,
@@ -5022,9 +5783,11 @@ impl TermApp {
     }
 
     /// Mouse: scrollbar, reporting to the PTY (when the program asks), or local selection.
+    #[allow(clippy::too_many_arguments)]
     fn pointer(
         &mut self,
         ui: &egui::Ui,
+        pane: usize,
         area: Rect,
         grid: Rect,
         cell_w: f32,
@@ -5041,7 +5804,7 @@ impl TermApp {
                 );
                 let grab = ui.interact(
                     track,
-                    ui.id().with("scrollbar"),
+                    ui.id().with(("scrollbar", pane)),
                     egui::Sense::click_and_drag(),
                 );
                 if (grab.clicked() || grab.dragged())
@@ -5056,7 +5819,11 @@ impl TermApp {
             }
         }
 
-        let response = ui.interact(grid, ui.id().with("grid"), egui::Sense::click_and_drag());
+        let response = ui.interact(grid, ui.id().with(("grid", pane)), egui::Sense::click_and_drag());
+        // A click (or drag start) moves the keyboard to this pane; `select_pane` does it by key.
+        if response.clicked() || response.dragged() {
+            self.tabs[self.active].active_pane = pane;
+        }
         // The terminal owns the keyboard.
         self.claim_terminal_focus(ui, response.id);
         let (columns, rows) = {
@@ -5488,6 +6255,17 @@ mod tests {
         assert_eq!(wrap_tab(2, 1, 3), 0);
         assert_eq!(wrap_tab(0, -1, 3), 2);
         assert_eq!(wrap_tab(0, 1, 1), 0);
+    }
+
+    /// `NEOTERM_SPLIT` names the split side; anything else leaves the tab unsplit.
+    #[test]
+    fn startup_split_names_are_parsed() {
+        assert_eq!(split_of("right"), Some(crate::panes::Split::Right));
+        assert_eq!(split_of(" down "), Some(crate::panes::Split::Down));
+        assert_eq!(split_of("left"), Some(crate::panes::Split::Left));
+        assert_eq!(split_of("up"), Some(crate::panes::Split::Up));
+        assert_eq!(split_of(""), None);
+        assert_eq!(split_of("middle"), None);
     }
 
     /// The toolbar `+`, the sidebar `+ New` and the menu all start from this same form.

@@ -111,7 +111,7 @@ avoidable cost.
 | M3 | Sessions/profiles + secrets + lock screen | 1–2 weeks | save/load session JSON; master password → encrypted base64 fields; lock after idle |
 | M4 | Script engine + object graph + action data | 2–3 weeks | QuickJS (`rquickjs`) + 17 root objects from `script_api.json`; 480 actions run unmodified |
 | M5 | SFTP filer + transfer queue | 2–3 weeks | upload/download, list, stat, permissions; sequential queue |
-| M6 | Panes/tabs/script statusbar/palette/trigger | 2 weeks | statusbar (Local/Remote, window size) from a JS file; split/flip panes — *slice 1: tabs + script statusbar done* |
+| M6 | Panes/tabs/script statusbar/palette/trigger | 2 weeks | statusbar (Local/Remote, window size) from a JS file; split/flip panes — *slice 1: tabs + script statusbar, slice 2: split panes done* |
 | M7 | Telnet, serial, logging, themes, locales | 2 weeks | full v1.0 parity + 1 theme + 1 locale |
 
 The order deliberately puts the **JS engine at M4**, not at the end: in WindTerm
@@ -203,8 +203,16 @@ Supporting M0 tasks (small, mandatory):
    in-process russh server (no external `sshd` in this env): shell roundtrip,
    resize → `window_change`, exec, auth failure, publickey file, 1-hop jump, host
    key learn/change-reject, plus `--ssh ... --dump` through the real binary.
-   **Missing**: reconnect, agent forwarding (only agent *auth*), `ProxyCommand`,
-   zlib at runtime (compiled in), passphrase-protected keys.
+   **Missing was**: reconnect, agent forwarding (only agent *auth*), `ProxyCommand`,
+   passphrase-protected keys. **Done**: `session.keyPassphrase` (sealed like a
+   password), `session.proxyCommand` (`%h`/`%p`/`%r` over `sh -c`, `ProxyStdio`),
+   `ssh.agentForwarding` (`auth-agent-req` + a `server_channel_open_agent_forward`
+   bridge back to `$SSH_AUTH_SOCK`), plus `Terminal.ReconnectSession` and an
+   auto-reconnect (`session.reconnect`). CLI: `--proxy-command`,
+   `--key-passphrase`, `--agent-forward`, `--reconnect N`. Evidence: 4 added
+   `tests/ssh.rs` cases (proxy carries the stream, agent request reaches the
+   server, encrypted key needs its passphrase, reconnect re-opens the chain).
+   Still missing: zlib at runtime (compiled in).
 9. ~~M3 (sessions/profiles + secrets + lock screen).~~ **Done**:
    `src/session/store.rs` writes the dossier layout under `~/.wind/profiles/<name>/`
    (`terminal/user.sessions` array of `session.*`, `user.config` with
@@ -237,11 +245,30 @@ Supporting M0 tasks (small, mandatory):
     auth path as the SSH session (`ssh::connect_authenticated`, extracted for
     reuse) + `run_queue` (sequential `Xfer` items) + `Entry`/`Report`. CLI:
     `--sftp host [--ls PATH | --get REMOTE LOCAL | --put LOCAL REMOTE]`.
-    Evidence: `tests/sftp.rs` runs a russh + russh-sftp server in-process (no
-    external sshd) with a temp-dir chroot and asserts list ordering, upload →
-    download byte equality, stat, remove, and wrong-password error.
-    **Missing**: two-panel UI, pause/resume, progress, permissions editing,
-    ZMODEM, recursive transfers.
+    Slice 2 (transfer queue):
+    - `JobState` (atomics) + `Job`/`JobKind`/`Queue` + `work(client, queue)`:
+      one worker thread per tab, transfers sequential, the UI never blocks on the
+      wire. Phases `Queued/Running/Paused/Done/Cancelled/Failed`; pause parks the
+      worker between chunks, cancel stops it, `clear_finished` prunes the history.
+    - Chunked `download_into`/`upload_from` resume: a partial local file is
+      appended to (seek past it), a shorter remote file is resumed with
+      `WRITE|CREATE` (no `TRUNCATE`). Equal-or-longer sizes restart cleanly.
+    - `download_tree`/`upload_tree`: recursive in both directions (down walks the
+      server listing, up walks the local folder); the root folder is created on
+      demand.
+    - Remote pane shows the Transfers list (progress bar, pause/resume, cancel,
+      clear) and only reports progress for the active tab; the context menu gained
+      `Permissions` (chmod: `755` or `rwxr-xr-x`, via `set_metadata`); uploads and
+      downloads enqueue instead of running on the UI thread, and a folder upload
+      recurses.
+    - Evidence: `tests/sftp.rs` runs a russh + russh-sftp server in-process (no
+      external sshd) with a temp-dir chroot: list ordering, upload → download byte
+      equality, stat, remove, mkdir/rename/rmdir, wrong-password error, partial
+      download resume, partial upload resume + restart, tree download then tree
+      upload, and chmod round trip. `sftp::tests` cover `parse_mode`/`mode_string`
+      and the queue snapshot/phases.
+    **Missing**: ZMODEM (cut list §1), per-tab parallel transfers (one worker per
+    tab is deliberate), quarantine/list-file.
 12. M7 (telnet). **Slice 1 done**: `src/telnet.rs` = RFC 854 subset, no dependency
     (`TcpStream` + `Screen` from `term.rs`).
     - `Codec::feed(bytes, term, size) -> (data, reply)`: strips `IAC IAC` to one
@@ -284,6 +311,35 @@ Supporting M0 tasks (small, mandatory):
     `King.LocalMode/RemoteMode` are now real constants, not a Proxy.
     **Missing**: split/flip panes, docked panes, palette, triggers, applets,
     tab reordering/detach, SSH reconnect from a new tab.
+    Slice 2 (split panes):
+    - `src/panes.rs` = the layout tree, pure geometry (no egui widget, so it runs
+      headless in unit tests): `Node::Leaf`/`Node::Split`, `Split` (Right/Down/
+      Left/Up), `Pane {id, title, color}`, `Divider`. `Layout::split` refuses a
+      pane smaller than `MIN_PANE*2` on the split axis, `remove` refuses the last
+      pane (closing the tab takes over), `zoom` toggles and any split clears it,
+      `set_ratio` clamps to `0.05..0.95`, `neighbor` picks the same-band overlap
+      first (so an arrow key moves to the geometrically adjacent pane, not the
+      nearest center), then edge gap, then the older pane.
+    - Tabs own panes: `Tab { panes: Layout, views: Vec<View>, active_pane }`,
+      `View { id, session, screen }`. `terminal_body` computes each pane's `Rect`,
+      resizes that pane's PTY to the new cell grid, paints its header (title,
+      focus underline, split/close icons) and routes keyboard/mouse to the focused
+      pane; dividers are 4 px and draggable. Per-pane egui ids
+      (`("grid", pane)`, `("scrollbar", pane)`) keep widget state from colliding.
+    - Menu `View -> Pane`: `Mux.SplitPaneRight/Down`, `Mux.TogglePaneZoom`,
+      `Mux.KillPane`, `Mux.SelectPane{Left,Right,Above,Below}`,
+      `Mux.SwapPane{Left,Right,Up,Down}`, `Mux.RenamePane`. Shortcuts
+      `Ctrl+Shift+E`/`O`/`X`; splitting spawns a second local shell in the active
+      pane's `cwd` (only when a `Spawn` closure exists — SSH/telnet tabs have no
+      credentials to replay). `NEOTERM_SPLIT=right|down|left|up` splits at startup.
+    - Evidence: 9 `panes::tests` (split/remove/zoom/swap/ratio clamp/neighbor
+      band/neighbor gap/title/count), `ui::tests::startup_split_names_are_parsed`,
+      and `menu::tests::view_menu_exposes_pane_actions` (the dossier carries JS,
+      not a label, for `Mux.KillPane`/`Mux.SelectPane`, so `LABEL_OVERRIDES`
+      supplies one). 147 tests green, clippy clean, verified with a
+      `NEOTERM_SPLIT=right` snapshot.
+    **Still missing**: docked panes (`Dock.TogglePane*`), `Tmux.SelectLayout`
+    presets, palette, triggers, applets, tab reordering/detach.
 15. Distribution (`.deb` + `.AppImage`). **Done**: `packaging/package.sh
     deb|appimage|all [--no-build]` builds both into `dist/`, no sudo.
     - `.deb`: `dpkg-deb --root-owner-group`; `/usr/bin/neoterm`,

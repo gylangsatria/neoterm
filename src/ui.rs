@@ -9,7 +9,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2,
+    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, Vec2,
 };
 
 use crate::data::Registry;
@@ -802,6 +802,8 @@ fn apply_visuals(ctx: &egui::Context, theme: &Theme, palette: &Palette) {
 
 /// Width of the scrollbar strip on the right edge.
 const SCROLLBAR_WIDTH: f32 = 8.0;
+/// Terminal cursor: a beam, so a blinking caret never reads as a box.
+const CURSOR_WIDTH: f32 = 2.0;
 
 /// Inner padding of the bar panels (menu, tabs, find, status); one value keeps their edges aligned.
 const PANEL_PAD: f32 = 6.0;
@@ -4913,11 +4915,10 @@ impl TermApp {
                     rect.min.x + cursor_col as f32 * cell_w,
                     rect.min.y + cursor_row as f32 * cell_h,
                 );
-                painter.rect_stroke(
-                    Rect::from_min_size(pos, Vec2::new(cell_w, cell_h)),
+                painter.rect_filled(
+                    Rect::from_min_size(pos, Vec2::new(CURSOR_WIDTH, cell_h)),
                     0.0,
-                    Stroke::new(1.0, self.palette.cursor),
-                    StrokeKind::Inside,
+                    self.palette.cursor,
                 );
             }
         }

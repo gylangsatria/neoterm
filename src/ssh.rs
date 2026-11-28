@@ -394,6 +394,11 @@ impl Session for SshSession {
     }
 
     fn resize(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>> {
+        // The local grid must follow too, otherwise the renderer keeps reusing the old size.
+        self.screen
+            .lock()
+            .unwrap()
+            .resize(columns as usize, rows as usize);
         let writer = Arc::clone(&self.writer);
         self.runtime
             .block_on(async move { writer.window_change(columns as u32, rows as u32, 0, 0).await })?;

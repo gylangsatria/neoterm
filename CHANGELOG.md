@@ -62,4 +62,6 @@ Still missing: split/docked panes, command palette, triggers, ZMODEM, serial.
 - Key-file errors are readable: a `.pub` file is rejected before connecting with a
   message naming the file, a bad path says which file was unreadable, and an
   encrypted key points at ssh-agent. The session dialog validates the key on Save.
+- SSH tabs kept their initial 80×24 grid: a window resize only told the server, so
+  remote sessions stayed small instead of filling the tab.
 - About dialog brand/link, profile form and About window dragging.

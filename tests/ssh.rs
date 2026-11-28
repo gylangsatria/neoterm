@@ -443,6 +443,27 @@ fn pointing_at_the_public_key_is_reported_before_auth() {
 }
 
 #[test]
+fn resize_moves_the_local_grid_and_the_remote_pty() {
+    let (port, _, _guard) = start_server();
+    let endpoint = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::Password("secret".into()),
+    };
+    let mut session = SshSession::connect(&[], &endpoint, 80, 24, &test_config()).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+
+    session.resize(100, 30).unwrap();
+    // The renderer compares these against its own grid, so they must follow the remote size.
+    assert_eq!(session.screen().lock().unwrap().columns(), 100);
+    assert_eq!(session.screen().lock().unwrap().screen_lines(), 30);
+    // The test server echoes the rows it was told about via window-change.
+    session.write(b"\r").unwrap();
+    assert!(wait_for(&mut session, "rows=30").contains("rows=30"));
+}
+
+#[test]
 fn exec_runs_a_single_command() {
     let (port, store, _guard) = start_server();
     let endpoint = Endpoint {

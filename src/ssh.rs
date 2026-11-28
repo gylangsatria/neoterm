@@ -6,7 +6,7 @@ use std::time::Duration;
 use russh::client::{self, Handle};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
-use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
+use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelWriteHalf, Disconnect};
 
 use crate::session::{feed, Session};
@@ -287,6 +287,53 @@ impl SshSession {
     }
 }
 
+/// Check a key file; the error text goes straight into the session dialog.
+pub fn validate_identity(path: &str) -> Result<(), String> {
+    load_identity(path)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Load a private key, expanding `~`; a public key or unreadable file explains itself.
+fn load_identity(path: &str) -> Result<russh::keys::PrivateKey, Box<dyn std::error::Error>> {
+    let path = expand_home(path);
+    let name = display_name(&path);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("tidak bisa membaca kunci {name}: {error}"))?;
+    if looks_like_public_key(&text) {
+        let message = format!("{name} adalah kunci publik; pakai kunci privatnya (tanpa .pub)");
+        return Err(message.into());
+    }
+    let hint = if text.contains("BEGIN ENCRYPTED") || text.contains("ENCRYPTED PRIVATE KEY") {
+        "; terenkripsi: passphrase belum didukung, pakai ssh-agent"
+    } else {
+        ""
+    };
+    russh::keys::decode_secret_key(&text, None).map_err(|error| {
+        format!("{name} bukan kunci privat yang bisa dibaca: {error}{hint}").into()
+    })
+}
+
+/// Last path segment, so an error names the file the user typed.
+fn display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// `.pub` files, however they are formatted.
+fn looks_like_public_key(text: &str) -> bool {
+    let Some(first) = text.lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let first = first.trim();
+    first.ends_with(".pub")
+        || first.starts_with("---- BEGIN SSH2 PUBLIC KEY")
+        || first.starts_with("ssh-")
+        || first.starts_with("ecdsa-")
+        || first.starts_with("sk-")
+}
+
 async fn authenticate(
     handle: &mut Handle<Client>,
     endpoint: &Endpoint,
@@ -299,7 +346,7 @@ async fn authenticate(
                 .success()
         }
         Auth::KeyFile(path) => {
-            let key = Arc::new(load_secret_key(expand_home(path), None)?);
+            let key = Arc::new(load_identity(path)?);
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             handle
                 .authenticate_publickey(endpoint.user.clone(), PrivateKeyWithHashAlg::new(key, hash))
@@ -396,5 +443,51 @@ mod tests {
         );
         // No HOME, no expansion.
         assert_eq!(expand_under("~/.ssh/id_rsa", None), std::path::PathBuf::from("~/.ssh/id_rsa"));
+    }
+
+    /// `.pub` content is spotted before the decoder sees it.
+    #[test]
+    fn public_key_files_are_rejected_with_a_clear_error() {
+        assert!(looks_like_public_key(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... gylang@host\n"
+        ));
+        assert!(looks_like_public_key("ssh-rsa AAAA gylang@host\n"));
+        assert!(looks_like_public_key("ecdsa-sha2-nistp256 AAAA x\n"));
+        assert!(looks_like_public_key("---- BEGIN SSH2 PUBLIC KEY ----\n"));
+        assert!(!looks_like_public_key(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        ));
+        assert!(!looks_like_public_key("   \n\t\n"));
+        assert!(looks_like_public_key("id_rsa.pub\n"));
+    }
+
+    /// Errors name the file and the reason.
+    #[test]
+    fn identity_loader_explains_a_missing_or_public_key() {
+        let dir = std::env::temp_dir().join(format!("neoterm-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("tidak-ada");
+        let error = load_identity(&missing.display().to_string()).unwrap_err();
+        assert!(error.to_string().contains("tidak bisa membaca"), "{error}");
+
+        let public = dir.join("id_rsa.pub");
+        std::fs::write(&public, "ssh-rsa AAAA gylang@host\n").unwrap();
+        let error = load_identity(&public.display().to_string()).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("kunci publik"), "{text}");
+        assert!(text.contains("id_rsa.pub"), "{text}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A real key still loads (the bundled ed25519 test key).
+    #[test]
+    fn identity_loader_reads_a_private_key() {
+        let key =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/test_user_ed25519");
+        assert_eq!(display_name(&key), "test_user_ed25519");
+        assert!(load_identity(&key.display().to_string()).is_ok());
+        assert!(validate_identity(&key.display().to_string()).is_ok());
+        assert!(validate_identity("tests/keys/test_user_ed25519.pub").is_err());
     }
 }

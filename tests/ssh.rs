@@ -423,6 +423,26 @@ fn publickey_file_authenticates() {
 }
 
 #[test]
+fn pointing_at_the_public_key_is_reported_before_auth() {
+    let (port, _, _guard) = start_server();
+    let key =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/test_user_ed25519.pub");
+    let endpoint = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::KeyFile(key.display().to_string()),
+    };
+    let error = match SshSession::connect(&[], &endpoint, 80, 24, &test_config()) {
+        Ok(_) => panic!("kunci publik tidak boleh dipakai untuk auth"),
+        Err(error) => error,
+    };
+    let text = error.to_string();
+    assert!(text.contains("kunci publik"), "{text}");
+    assert!(text.contains("test_user_ed25519.pub"), "{text}");
+}
+
+#[test]
 fn exec_runs_a_single_command() {
     let (port, store, _guard) = start_server();
     let endpoint = Endpoint {

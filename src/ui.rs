@@ -2042,6 +2042,10 @@ impl TermApp {
         if kind != SessionKind::Shell && form.host.trim().is_empty() {
             return Err(self.tr(L::HostRequired).to_owned());
         }
+        // Bad key path or a `.pub` file: fail here, with a readable message.
+        if kind == SessionKind::Ssh && !form.key.trim().is_empty() {
+            crate::ssh::validate_identity(form.key.trim())?;
+        }
         if form.uuid.is_empty() {
             form.uuid = crate::session::store::uuid();
         }

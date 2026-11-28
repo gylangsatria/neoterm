@@ -215,12 +215,17 @@ pub enum L {
     RemotePathRequired,
     RemoteNameInvalid,
     RemoteMenuTip,
+    Appearance,
+    AppearanceSystem,
+    AppearanceLight,
+    AppearanceDark,
+    AppearanceHint,
     Open,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 149] = [
+static EN_ID: [(&str, &str); 154] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -369,6 +374,11 @@ static EN_ID: [(&str, &str); 149] = [
     ("remote folder must not be empty", "folder remote tidak boleh kosong"),
     ("name cannot contain /", "nama tidak boleh mengandung /"),
     ("right-click a file for download, rename or delete", "klik kanan file untuk unduh, ubah nama, atau hapus"),
+    ("appearance", "tampilan"),
+    ("follow system", "ikut sistem"),
+    ("light", "terang"),
+    ("dark", "gelap"),
+    ("colours follow the desktop theme; \"follow system\" reads the GNOME/KDE dark-mode setting", "warna mengikuti tema desktop; \"ikut sistem\" membaca setelan mode gelap GNOME/KDE"),
     ("Open", "Buka"),
 ];
 

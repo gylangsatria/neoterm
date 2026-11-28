@@ -118,11 +118,18 @@ pub fn run(
         None => (960.0, 600.0),
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("neoterm")
-            .with_app_id("neoterm")
-            .with_inner_size([width, height])
-            .with_min_inner_size([160.0, 80.0]),
+        viewport: {
+            let mut viewport = egui::ViewportBuilder::default()
+                .with_title("neoterm")
+                .with_app_id("neoterm")
+                .with_inner_size([width, height])
+                .with_min_inner_size([160.0, 80.0])
+                .with_decorations(false);
+            if let Some(icon) = app_icon() {
+                viewport = viewport.with_icon(icon);
+            }
+            viewport
+        },
         ..Default::default()
     };
     eframe::run_native(
@@ -149,11 +156,15 @@ struct Palette {
     bg: Color32,
     cursor: Color32,
     ansi: [Color32; 16],
+    /// Blend direction for the chrome: `true` mixes the bg toward the fg (dark).
+    dark: bool,
+    /// Desktop accent (`org.gnome.desktop.interface accent-color`, GNOME 47+); overrides the theme selection when set.
+    accent: Option<Color32>,
 }
 
 impl Palette {
     /// Palette from a theme (`data/themes/*.theme`); unreadable colors fall back to defaults.
-    fn from_theme(theme: &Theme) -> Self {
+    fn from_theme(theme: &Theme, appearance: Appearance) -> Self {
         let base = Self::default();
         let ansi = crate::theme::ansi32(theme);
         Self {
@@ -161,7 +172,21 @@ impl Palette {
             bg: crate::theme::color32(&theme.style.background),
             cursor: crate::theme::color32(&theme.style.cursor),
             ansi: std::array::from_fn(|index| ansi[index].unwrap_or(base.ansi[index])),
+            dark: appearance.is_dark(),
+            accent: desktop_accent(),
         }
+    }
+
+    /// Panel/toolbar background: the terminal bg nudged slightly toward the fg.
+    fn chrome(&self) -> Color32 {
+        let toward = if self.dark { self.fg } else { Color32::BLACK };
+        blend(self.bg, toward, 0.06)
+    }
+
+    /// Scrollbar thumb / stronger chrome accents.
+    fn chrome_strong(&self) -> Color32 {
+        let toward = if self.dark { self.fg } else { Color32::BLACK };
+        blend(self.bg, toward, 0.35)
     }
 }
 
@@ -177,8 +202,200 @@ impl Default for Palette {
             bg: Color32::from_rgb(0x10, 0x10, 0x10),
             cursor: Color32::from_rgb(0xd0, 0xd0, 0xd0),
             ansi: ANSI.map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)),
+            dark: true,
+            accent: None,
         }
     }
+}
+
+/// Chrome appearance (`application.appearance`): `System` follows the desktop, the rest pin it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    fn label_key(self) -> L {
+        match self {
+            Self::System => L::AppearanceSystem,
+            Self::Light => L::AppearanceLight,
+            Self::Dark => L::AppearanceDark,
+        }
+    }
+
+    fn all() -> [Appearance; 3] {
+        [Self::System, Self::Light, Self::Dark]
+    }
+
+    /// Resolve to concrete dark/light (never `System`), reading the desktop when needed.
+    fn is_dark(self) -> bool {
+        match self {
+            Self::Light => false,
+            Self::Dark => true,
+            Self::System => system_is_dark(),
+        }
+    }
+}
+
+/// Desktop dark-mode preference (GNOME `gsettings`, then KDE `kreadconfig`); `None` if no tool answers.
+fn desktop_is_dark() -> Option<bool> {
+    if let Some(value) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"])
+    {
+        let value = value.to_ascii_lowercase();
+        if value.contains("dark") {
+            return Some(true);
+        }
+        if value.contains("light") {
+            return Some(false);
+        }
+    }
+    // GTK3 has no `color-scheme`; its `gtk-theme` ends in `-dark` (GNOME, Mint, Cinnamon).
+    if let Some(value) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+        return Some(value.contains("dark"));
+    }
+    for tool in ["kreadconfig6", "kreadconfig5"] {
+        if let Some(scheme) = kde_config(tool, "ColorScheme") {
+            return Some(scheme.contains("dark"));
+        }
+    }
+    None
+}
+
+/// KDE `kdeglobals` `[General]` value via `kreadconfig`, lowercased.
+fn kde_config(tool: &str, key: &str) -> Option<String> {
+    shell_get(tool, &["--file", "kdeglobals", "--group", "General", "--key", key])
+}
+
+/// The desktop's dark-mode setting, defaulting to dark when nothing answers.
+fn system_is_dark() -> bool {
+    desktop_is_dark().unwrap_or(true)
+}
+
+/// Desktop accent: GNOME `accent-color`, the elementary theme name, or KDE `kdeglobals` `AccentColor`.
+fn desktop_accent() -> Option<Color32> {
+    if let Some(name) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "accent-color"])
+        && let Some(color) = gnome_accent(&name)
+    {
+        return Some(color);
+    }
+    if let Some(theme) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"])
+        && let Some(color) = ["blueberry", "bubblegum", "grape", "strawberry", "cocoa", "orange", "banana", "lime", "mint", "slate"]
+            .iter()
+            .find(|name| theme.contains(*name))
+            .and_then(|name| elementary_accent(name))
+    {
+        return Some(color);
+    }
+    for tool in ["kreadconfig6", "kreadconfig5"] {
+        if let Some(value) = kde_config(tool, "AccentColor")
+            && let Some(color) = parse_csv_rgb(&value)
+        {
+            return Some(color);
+        }
+    }
+    None
+}
+
+/// KDE stores `AccentColor` as `"61,174,233"`.
+fn parse_csv_rgb(value: &str) -> Option<Color32> {
+    let mut parts = value.split(',').map(|part| part.trim().parse::<u8>());
+    match (parts.next()?, parts.next()?, parts.next()?) {
+        (Ok(r), Ok(g), Ok(b)) => Some(Color32::from_rgb(r, g, b)),
+        _ => None,
+    }
+}
+
+/// GNOME accent names -> colors (the Adwaita palette).
+fn gnome_accent(name: &str) -> Option<Color32> {
+    let hex = match name.trim().to_ascii_lowercase().as_str() {
+        "blue" => 0x3584e4,
+        "teal" => 0x2190a4,
+        "green" => 0x3a944a,
+        "yellow" => 0xc88800,
+        "orange" => 0xed5b00,
+        "red" => 0xe62d42,
+        "pink" => 0xd56199,
+        "purple" => 0x9141ac,
+        "slate" => 0x6f8396,
+        _ => return None,
+    };
+    Some(Color32::from_rgb(
+        (hex >> 16) as u8,
+        (hex >> 8) as u8,
+        hex as u8,
+    ))
+}
+
+/// elementary accent names -> their `*_500` color.
+fn elementary_accent(name: &str) -> Option<Color32> {
+    let hex = match name {
+        "blueberry" => 0x3689e6,
+        "bubblegum" => 0xde3e80,
+        "grape" => 0xa56de2,
+        "strawberry" => 0xc6262e,
+        "cocoa" => 0x986a44,
+        "orange" => 0xf37329,
+        "banana" => 0xf9c440,
+        "lime" => 0x68b723,
+        "mint" => 0x28bca3,
+        "slate" => 0x667885,
+        _ => return None,
+    };
+    Some(Color32::from_rgb(
+        (hex >> 16) as u8,
+        (hex >> 8) as u8,
+        hex as u8,
+    ))
+}
+
+/// Run a desktop setting tool and return the trimmed, lowercased stdout.
+fn shell_get(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_ascii_lowercase())
+}
+
+/// The desktop's monospace family (GNOME/KDE), used when `text.fontFamily1` is empty.
+fn system_mono_family() -> String {
+    if let Some(value) = shell_get(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "monospace-font-name"],
+    ) {
+        // "Roboto Mono 10" -> "roboto mono".
+        let mut parts: Vec<&str> = value.split_whitespace().collect();
+        if parts.last().is_some_and(|last| last.parse::<f32>().is_ok()) {
+            parts.pop();
+        }
+        return parts.join(" ");
+    }
+    for tool in ["kreadconfig6", "kreadconfig5"] {
+        // KDE format: "Roboto Mono,10,-1,5,50,..." -> family before the first comma.
+        if let Some(value) = kde_config(tool, "fixed") {
+            return value.split(',').next().unwrap_or_default().trim().to_owned();
+        }
+    }
+    String::new()
 }
 
 /// Menu commands mapped to the UI; the rest run as script actions.
@@ -222,12 +439,361 @@ fn is_command_bar(label: &str, name: &str) -> bool {
     label == format!("<{name}>")
 }
 
+/// Hand-drawn UI icons: egui's bundled fonts render the old emoji glyphs as tofu boxes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Sidebar,
+    Plus,
+    Close,
+    Sessions,
+    Explorer,
+    Remote,
+    History,
+    Passwords,
+    Minimize,
+    Maximize,
+    Restore,
+    Terminal,
+    Up,
+    Refresh,
+    Trash,
+    Edit,
+    File,
+}
+
+impl Icon {
+    /// Paint the icon centered in `rect`, scaled to `size`.
+    fn paint(self, painter: &egui::Painter, rect: Rect, color: Color32, size: f32) {
+        let stroke = Stroke::new(1.3, color);
+        let c = rect.center();
+        let r = size * 0.5;
+        let v = |x: f32, y: f32| c + Vec2::new(x * r, y * r);
+        match self {
+            Icon::Sidebar => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.75, -0.75), v(0.75, 0.75)),
+                    1.5,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([v(0.0, -0.75), v(0.0, 0.75)], stroke);
+            }
+            Icon::Plus => {
+                painter.line_segment([v(-0.6, 0.0), v(0.6, 0.0)], stroke);
+                painter.line_segment([v(0.0, -0.6), v(0.0, 0.6)], stroke);
+            }
+            Icon::Close => {
+                painter.line_segment([v(-0.55, -0.55), v(0.55, 0.55)], stroke);
+                painter.line_segment([v(-0.55, 0.55), v(0.55, -0.55)], stroke);
+            }
+            Icon::Sessions => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.85, -0.6), v(0.85, 0.6)),
+                    2.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([v(-0.55, 0.0), v(-0.15, 0.3)], stroke);
+                painter.line_segment([v(-0.15, 0.3), v(0.55, -0.35)], stroke);
+            }
+            Icon::Explorer => {
+                let pts = [
+                    v(-0.85, -0.55),
+                    v(-0.2, -0.55),
+                    v(0.0, -0.3),
+                    v(0.85, -0.3),
+                    v(0.85, 0.6),
+                    v(-0.85, 0.6),
+                    v(-0.85, -0.55),
+                ];
+                painter.line(pts.to_vec(), stroke);
+            }
+            Icon::Remote => {
+                painter.circle_stroke(c, r * 0.55, stroke);
+                painter.circle_stroke(c, r * 0.18, stroke);
+                painter.line_segment([v(0.6, -0.75), v(0.15, -0.2)], stroke);
+            }
+            Icon::History => {
+                painter.circle_stroke(c, r * 0.72, stroke);
+                painter.line_segment([c, v(0.0, -0.42)], stroke);
+                painter.line_segment([c, v(0.32, 0.18)], stroke);
+            }
+            Icon::Passwords => {
+                painter.circle_stroke(v(-0.3, -0.15), r * 0.4, stroke);
+                painter.line_segment([v(0.0, 0.1), v(0.7, 0.75)], stroke);
+                painter.line_segment([v(0.4, 0.45), v(0.6, 0.25)], stroke);
+            }
+            Icon::Minimize => {
+                painter.line_segment([v(-0.6, 0.0), v(0.6, 0.0)], stroke);
+            }
+            Icon::Maximize => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.6, -0.6), v(0.6, 0.6)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Icon::Restore => {
+                painter.rect_stroke(
+                    Rect::from_min_max(v(-0.6, -0.25), v(0.35, 0.6)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line(vec![v(-0.35, -0.6), v(0.6, -0.6), v(0.6, 0.25)], stroke);
+            }
+            Icon::Terminal => {
+                painter.line(vec![v(-0.6, -0.4), v(-0.1, 0.0), v(-0.6, 0.4)], stroke);
+                painter.line_segment([v(0.1, 0.4), v(0.7, 0.4)], stroke);
+            }
+            Icon::Up => {
+                painter.line(vec![v(-0.5, 0.2), v(0.0, -0.4), v(0.5, 0.2)], stroke);
+            }
+            Icon::Refresh => {
+                painter.circle_stroke(c, r * 0.65, stroke);
+                painter.line(vec![v(0.3, -0.8), v(0.75, -0.65), v(0.6, -0.2)], stroke);
+            }
+            Icon::Trash => {
+                painter.line_segment([v(-0.6, -0.45), v(0.6, -0.45)], stroke);
+                painter.line_segment([v(-0.2, -0.7), v(0.2, -0.7)], stroke);
+                painter.line(
+                    vec![
+                        v(-0.4, -0.45),
+                        v(-0.32, 0.65),
+                        v(0.32, 0.65),
+                        v(0.4, -0.45),
+                    ],
+                    stroke,
+                );
+            }
+            Icon::Edit => {
+                painter.line_segment([v(-0.65, 0.65), v(0.45, -0.45)], stroke);
+                painter.line_segment([v(0.2, -0.7), v(0.7, -0.2)], stroke);
+            }
+            Icon::File => {
+                painter.line(
+                    vec![
+                        v(-0.5, -0.75),
+                        v(0.2, -0.75),
+                        v(0.55, -0.4),
+                        v(0.55, 0.75),
+                        v(-0.5, 0.75),
+                        v(-0.5, -0.75),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+/// Icon button: an egui button with the shape glyph painted on top.
+fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, size: f32) -> egui::Response {
+    let color = ui.visuals().text_color();
+    let side = size + ui.spacing().button_padding.x * 2.0;
+    let response = ui.add_sized([side, side], egui::Button::new("").selected(selected));
+    icon.paint(ui.painter(), response.rect, color, size);
+    response
+}
+
+/// `icon_button` honoring an `enabled` flag (greyed out and click-proof when false).
+fn icon_button_enabled(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    enabled: bool,
+    size: f32,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| icon_button(ui, icon, false, size))
+        .inner
+}
+
+/// Small icon-only button (pane headers, list rows).
+fn icon_small_button(ui: &mut egui::Ui, icon: Icon, size: f32) -> egui::Response {
+    let color = ui.visuals().text_color();
+    let side = size + ui.spacing().button_padding.x * 2.0;
+    let response = ui.add_sized([side, side], egui::Button::new("").small());
+    icon.paint(ui.painter(), response.rect, color, size);
+    response
+}
+
+/// `icon_small_button` honoring an `enabled` flag.
+fn icon_small_button_enabled(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    enabled: bool,
+    size: f32,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| icon_small_button(ui, icon, size))
+        .inner
+}
+
+/// A selectable list row with a leading icon (Explorer / remote listings).
+fn icon_selectable(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    hover: &str,
+) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 22.0);
+    let (rect, response) = ui.allocate_at_least(size, egui::Sense::click());
+
+    let text_color = if selected {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+
+    if response.hovered() || selected {
+        let fill = if selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().widgets.hovered.bg_fill
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    icon.paint(ui.painter(), icon_rect, text_color, 14.0);
+
+    ui.painter().with_clip_rect(rect).text(
+        egui::pos2(rect.left() + 28.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        text_color,
+    );
+
+    if hover != label {
+        response.on_hover_text(hover)
+    } else {
+        response
+    }
+}
+
+/// A horizontal `icon + label` button (toolbar rows, not vertical menus).
+fn icon_label_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+    let color = ui.visuals().text_color();
+    icon.paint(ui.painter(), rect, color, 14.0);
+    ui.button(label)
+}
+
+/// Accent cached once: `desktop_accent` spawns `gsettings`, too slow to call per frame.
+fn accent_color() -> Color32 {
+    static ACCENT: std::sync::OnceLock<Color32> = std::sync::OnceLock::new();
+    *ACCENT.get_or_init(|| desktop_accent().unwrap_or(Color32::from_rgb(0x36, 0x89, 0xe6)))
+}
+
+/// Close/minimize/maximize; called in a right-to-left layout, so close comes first (rightmost).
+fn window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
+    let close_color = Color32::from_rgb(0xc6, 0x26, 0x2e); // elementary STRAWBERRY_500
+    let button = |ui: &mut egui::Ui, icon: Icon, base: Color32| {
+        // Force the button to be 24px wide and centered vertically in the 32px bar.
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+        let hovered = response.hovered();
+        // Muted dot at rest, full color under the pointer (elementary titlebar style).
+        let fill = if hovered {
+            base
+        } else {
+            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 160)
+        };
+        ui.painter().circle_filled(rect.center(), 8.0, fill);
+        let icon_color = if hovered {
+            Color32::WHITE
+        } else {
+            Color32::from_black_alpha(180)
+        };
+        icon.paint(ui.painter(), rect, icon_color, 8.0);
+        response
+    };
+
+    if button(ui, Icon::Close, close_color).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let icon = if maximized { Icon::Restore } else { Icon::Maximize };
+    if button(ui, icon, accent_color()).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+    if button(ui, Icon::Minimize, Color32::from_gray(130)).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+}
+
 fn selection_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0x5c, 0x7c, 0xc8, 0x80)
 }
 
+/// Linear mix of two colors, `t` = weight of `b` (0 = `a`, 1 = `b`).
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| (f32::from(x) * (1.0 - t) + f32::from(y) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Desktop icon; X11 uses it directly, Wayland maps the app id to the installed `.desktop`.
+fn app_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../packaging/neoterm.png")).ok()
+}
+
+/// egui chrome derived from the terminal theme, so panels and dialogs match the grid.
+fn apply_visuals(ctx: &egui::Context, theme: &Theme, palette: &Palette) {
+    let mut visuals = if palette.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let bg = palette.bg;
+    let toward = if palette.dark { Color32::WHITE } else { Color32::BLACK };
+
+    // elementary (Pantheon) geometry: 0.25rem widget radius, 8px popup radius.
+    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
+
+    let rounding = egui::CornerRadius::same(4);
+    visuals.widgets.noninteractive.corner_radius = rounding;
+    visuals.widgets.inactive.corner_radius = rounding;
+    visuals.widgets.hovered.corner_radius = rounding;
+    visuals.widgets.active.corner_radius = rounding;
+    visuals.widgets.open.corner_radius = rounding;
+
+    visuals.panel_fill = bg;
+    visuals.window_fill = blend(bg, palette.fg, 0.08);
+    visuals.window_stroke = Stroke::new(1.0, blend(bg, palette.fg, 0.15));
+    visuals.extreme_bg_color = blend(bg, toward, 0.2);
+    visuals.faint_bg_color = blend(bg, palette.fg, 0.05);
+    // The desktop accent (GNOME/elementary) wins over the theme's own selection color.
+    visuals.selection.bg_fill = palette
+        .accent
+        .map_or_else(|| crate::theme::color32(&theme.style.selection), |accent| {
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 0x66)
+        });
+    visuals.hyperlink_color = crate::theme::color32(&theme.style.cursor);
+
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style.spacing.button_padding = egui::vec2(6.0, 3.0);
+    style.spacing.menu_margin = egui::Margin::same(6);
+    style.spacing.window_margin = egui::Margin::same(12);
+    style.spacing.interact_size = egui::vec2(28.0, 26.0);
+    ctx.set_style(style);
+}
+
 /// Width of the scrollbar strip on the right edge.
 const SCROLLBAR_WIDTH: f32 = 8.0;
+
+/// Inner padding of the bar panels (menu, tabs, find, status); one value keeps their edges aligned.
+const PANEL_PAD: f32 = 6.0;
+
+/// Sidebar drag limits; the width persists as `ui.sidebarWidth`.
+const SIDEBAR_MIN: f32 = 180.0;
+const SIDEBAR_MAX: f32 = 520.0;
 
 /// How long an error stays before the JS statusbar recomputes over it.
 const ERROR_LINGER: Duration = Duration::from_secs(8);
@@ -377,6 +943,10 @@ struct TermApp {
     /// WindTerm-style left sidebar: sessions / file explorer / command history.
     sidebar_open: bool,
     sidebar_mode: SidebarMode,
+    /// Sidebar width in points, dragged by the user and saved as `ui.sidebarWidth`.
+    sidebar_width: f32,
+    /// Set once the width differs from the loaded one, so the drag persists in one write.
+    sidebar_dirty: bool,
     profile: Profile,
     sessions: Vec<crate::session::store::StoredSession>,
     /// Directory listed by the explorer pane + its entries `(name, is_dir)`.
@@ -714,15 +1284,31 @@ impl TermApp {
         };
         let menus = menubar.menus().to_vec();
         let mut command = None;
-        egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                for menu in &menus {
-                    ui.menu_button(menu.label.clone(), |ui| {
-                        self.menu_items(ui, &menu.entries, &mut command);
+        let chrome = self.palette.chrome();
+        egui::TopBottomPanel::top("menubar")
+            .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        for menu in &menus {
+                            ui.menu_button(menu.label.clone(), |ui| {
+                                self.menu_items(ui, &menu.entries, &mut command);
+                            });
+                        }
                     });
-                }
+                    // Window controls live on the toolbar row, top-right, as in a normal app.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        window_controls(ui, ctx);
+                        let drag = ui.available_rect_before_wrap();
+                        if ui
+                            .interact(drag, ui.id().with("menubar_drag"), egui::Sense::drag())
+                            .dragged_by(egui::PointerButton::Primary)
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    });
+                });
             });
-        });
         if let Some(command) = command {
             self.apply_command(command, ctx);
         }
@@ -832,8 +1418,9 @@ impl TermApp {
             }
             MenuCommand::Theme(name) => match Theme::load(&name) {
                 Ok(theme) => {
-                    self.palette = Palette::from_theme(&theme);
+                    self.palette = Palette::from_theme(&theme, self.settings.appearance);
                     self.theme = theme;
+                    apply_visuals(ctx, &self.theme, &self.palette);
                 }
                 Err(error) => {
                     self.status_line = error;
@@ -1014,15 +1601,13 @@ impl TermApp {
                         };
                         ui.label(name);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(!locked, egui::Button::new("🗑"))
+                            if icon_small_button_enabled(ui, Icon::Trash, !locked, 12.0)
                                 .on_hover_text(t(lang, L::DeletePassword))
                                 .clicked()
                             {
                                 remove = Some(entry.name.clone());
                             }
-                            if ui
-                                .add_enabled(!locked, egui::Button::new("✎"))
+                            if icon_small_button_enabled(ui, Icon::Edit, !locked, 12.0)
                                 .on_hover_text(t(lang, L::EditPassword))
                                 .clicked()
                             {
@@ -1168,8 +1753,7 @@ impl TermApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .add_enabled(!current, egui::Button::new("🗑"))
+                                        if icon_small_button_enabled(ui, Icon::Trash, !current, 12.0)
                                             .on_hover_text(t(lang, L::DeleteProfile))
                                             .clicked()
                                         {
@@ -1238,20 +1822,19 @@ impl TermApp {
             self.delete_profile(&name);
         }
         if let Some(name) = switch {
-            self.switch_profile(&name, "");
+            self.switch_profile(ctx, &name, "");
         }
         if create {
             let master = self.new_profile.master.clone();
             match self.create_profile() {
-                Ok(name) => self.switch_profile(&name, &master),
+                Ok(name) => self.switch_profile(ctx, &name, &master),
                 Err(error) => self.new_profile.error = Some(error),
             }
         }
     }
 
-    /// Point the running app at another profile: settings, sessions, passwords, lock.
-    /// `master` is the password just typed when the profile was created; empty = ask for it.
-    fn switch_profile(&mut self, name: &str, master: &str) {
+    /// Point the app at another profile; `master` is the password typed at creation (empty = ask).
+    fn switch_profile(&mut self, ctx: &egui::Context, name: &str, master: &str) {
         if name == self.profile.name {
             return;
         }
@@ -1273,6 +1856,7 @@ impl TermApp {
         self.session_form = None;
         self.pending_password = None;
         self.reload_sessions();
+        self.settings_changed(ctx, true);
         self.show_status(&format!("{}: {name}", t(self.lang, L::ProfileActive)));
     }
 
@@ -1326,8 +1910,7 @@ impl TermApp {
         let mut cancel = false;
         let mut capture = self.capture.take();
         let family_before = self.settings.font_family.clone();
-        // The language may change in the dialog; `t` with this copy avoids borrowing `self`
-        // while a widget holds a `&mut` to one of its fields.
+        // Copy the language out: widgets borrow `&mut` fields while `t(self.lang)` would borrow `self`.
         let lang = self.lang;
         // While capturing, Esc cancels and any modified key becomes the new shortcut.
         if capture.is_some() {
@@ -1449,6 +2032,31 @@ impl TermApp {
                                 changed = true;
                             }
                         });
+                        settings_row(ui, t(lang, L::Appearance), false, |ui| {
+                            ui.horizontal(|ui| {
+                                let mut chosen = self.settings.appearance;
+                                egui::ComboBox::from_id_salt("settings-appearance")
+                                    .selected_text(t(lang, chosen.label_key()))
+                                    .show_ui(ui, |ui| {
+                                        for option in Appearance::all() {
+                                            ui.selectable_value(
+                                                &mut chosen,
+                                                option,
+                                                t(lang, option.label_key()),
+                                            );
+                                        }
+                                    });
+                                if chosen != self.settings.appearance {
+                                    self.settings.appearance = chosen;
+                                    changed = true;
+                                }
+                                ui.label(
+                                    egui::RichText::new(t(lang, L::AppearanceHint))
+                                        .weak()
+                                        .small(),
+                                );
+                            });
+                        });
                     });
                 ui.separator();
                 let lang = self.lang;
@@ -1535,8 +2143,7 @@ impl TermApp {
         self.settings_open = open && !save && !cancel;
     }
 
-    /// Paste into the session; with `terminal.altScreen.pasteDialog` on, a multi-line paste
-    /// into the alt screen asks first (automatic pastes must not run commands in a TUI).
+    /// Paste into the session; a multi-line paste into the alt screen asks first when enabled.
     fn paste_text(&mut self, text: &str, mode: TermMode) {
         if text.is_empty() {
             return;
@@ -1601,22 +2208,21 @@ impl TermApp {
     /// Tab bar: pick a tab, close per tab, open a new one (Ctrl+Shift+T).
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
+        let chrome = self.palette.chrome();
+        
         egui::TopBottomPanel::top("tabs")
-            .frame(
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
-                    .inner_margin(2.0),
-            )
+            .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
+                ui.set_height(32.0);
                 ui.horizontal(|ui| {
                     // MobaXterm-style toolbar toggle for the sidebar.
-                    if ui
-                        .add(egui::Button::new("☰").selected(self.sidebar_open))
+                    if icon_button(ui, Icon::Sidebar, self.sidebar_open, 14.0)
                         .on_hover_text(t(lang, L::TabBarTooltip))
                         .clicked()
                     {
                         self.sidebar_open = !self.sidebar_open;
                     }
+
                     let (mut select, mut close) = (None, None);
                     for (index, tab) in self.tabs.iter().enumerate() {
                         let label = if tab.title.is_empty() {
@@ -1627,19 +2233,47 @@ impl TermApp {
                         if ui.selectable_label(index == self.active, label).clicked() {
                             select = Some(index);
                         }
-                        if self.tabs.len() > 1 && ui.small_button("×").clicked() {
-                            close = Some(index);
+                        if self.tabs.len() > 1 {
+                            let (rect, response) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+                            if response.hovered() {
+                                ui.painter().circle_filled(
+                                    rect.center(),
+                                    9.0,
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+                                );
+                            }
+                            let color = if response.hovered() {
+                                Color32::WHITE
+                            } else {
+                                ui.visuals().text_color().gamma_multiply(0.6)
+                            };
+                            Icon::Close.paint(ui.painter(), rect, color, 8.0);
+                            if response.clicked() {
+                                close = Some(index);
+                            }
                         }
                     }
+
                     if self.session_spawn.is_some()
-                        && ui
-                            .button("+")
+                        && icon_button(ui, Icon::Plus, false, 13.0)
                             .on_hover_text(t(lang, L::NewTabTooltip))
                             .clicked()
                     {
-                        // Identical to the sidebar `+ New`: the same New Session dialog.
                         self.open_new_session_form();
                     }
+
+                    // Empty space right of the tabs drags the window.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let drag = ui.available_rect_before_wrap();
+                        if ui
+                            .interact(drag, ui.id().with("tabbar_drag"), egui::Sense::drag())
+                            .dragged_by(egui::PointerButton::Primary)
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    });
+
                     if let Some(index) = select {
                         self.active = index;
                     }
@@ -1655,12 +2289,9 @@ impl TermApp {
         if self.status_line.is_empty() {
             return;
         }
+        let chrome = self.palette.chrome();
         egui::TopBottomPanel::bottom("statusbar")
-            .frame(
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
-                    .inner_margin(2.0),
-            )
+            .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
             });
@@ -1671,9 +2302,15 @@ impl TermApp {
             return;
         }
         let lang = self.lang;
-        egui::SidePanel::left("sidebar")
+        let response = egui::SidePanel::left("sidebar")
             .resizable(true)
-            .default_width(260.0)
+            .width_range(SIDEBAR_MIN..=SIDEBAR_MAX)
+            .default_width(self.sidebar_width)
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette.chrome())
+                    .inner_margin(egui::Margin::symmetric(6, PANEL_PAD as i8)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -1681,13 +2318,13 @@ impl TermApp {
                         self.rail_button(
                             ui,
                             SidebarMode::Sessions,
-                            "🗂",
+                            Icon::Sessions,
                             t(lang, L::SidebarModeSessions),
                         );
                         self.rail_button(
                             ui,
                             SidebarMode::Explorer,
-                            "📁",
+                            Icon::Explorer,
                             t(lang, L::SidebarModeExplorer),
                         );
                         let remote_tip = if self.has_remote() {
@@ -1695,23 +2332,23 @@ impl TermApp {
                         } else {
                             t(lang, L::RemoteFilesDisabledTip)
                         };
-                        self.rail_button(ui, SidebarMode::Remote, "🛰", remote_tip);
+                        self.rail_button(ui, SidebarMode::Remote, Icon::Remote, remote_tip);
                         self.rail_button(
                             ui,
                             SidebarMode::History,
-                            "🕘",
+                            Icon::History,
                             t(lang, L::SidebarModeHistory),
                         );
                         self.rail_button(
                             ui,
                             SidebarMode::Passwords,
-                            "🔑",
+                            Icon::Passwords,
                             t(lang, L::PasswordManager),
                         );
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.set_min_width(190.0);
+                        ui.set_min_width(140.0);
                         match self.sidebar_mode {
                             SidebarMode::Sessions => self.ui_sessions(ui),
                             SidebarMode::Explorer => self.ui_explorer(ui),
@@ -1722,16 +2359,25 @@ impl TermApp {
                     });
                 });
             });
+        // Persist a width the user dragged (skips the value read at startup).
+        let width = response.response.rect.width();
+        if (width - self.sidebar_width).abs() > 0.5 {
+            self.sidebar_width = width;
+            self.sidebar_dirty = true;
+        }
+        if self.sidebar_dirty && !ctx.input(|i| i.pointer.any_down()) {
+            self.sidebar_dirty = false;
+            let _ = self
+                .profile
+                .set_config_value("ui.sidebarWidth", serde_json::json!(width));
+        }
     }
 
     /// One rail icon; the active pane is highlighted.
-    fn rail_button(&mut self, ui: &mut egui::Ui, mode: SidebarMode, icon: &str, tip: &str) {
+    fn rail_button(&mut self, ui: &mut egui::Ui, mode: SidebarMode, icon: Icon, tip: &str) {
         let active = self.sidebar_mode == mode;
-        if ui
-            .add(egui::Button::new(icon).selected(active))
-            .on_hover_text(tip)
-            .clicked()
-        {
+        let response = icon_button(ui, icon, active, 18.0);
+        if response.on_hover_text(tip).clicked() {
             self.sidebar_mode = mode;
         }
     }
@@ -1756,11 +2402,6 @@ impl TermApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for session in &self.sessions {
                 let kind = SessionKind::from_id(&session.protocol);
-                let icon = match kind {
-                    SessionKind::Shell => ">_",
-                    SessionKind::Ssh => "🔒",
-                    SessionKind::Telnet => "📡",
-                };
                 let tip = if session.target.is_empty() {
                     t(lang, L::LocalShellTag).replace("{}", &session.label)
                 } else {
@@ -1771,19 +2412,26 @@ impl TermApp {
                 };
                 ui.horizontal(|ui| {
                     let badge = if session.sftp { " +SFTP" } else { "" };
-                    let label = format!("{icon} {}{badge}", session.label);
+                    let icon = match kind {
+                        SessionKind::Shell => Icon::Terminal,
+                        SessionKind::Ssh => Icon::Passwords,
+                        SessionKind::Telnet => Icon::Remote,
+                    };
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    let color = ui.visuals().text_color();
+                    icon.paint(ui.painter(), rect, color, 14.0);
+                    let label = format!("{}{badge}", session.label);
                     if ui.button(label).on_hover_text(tip).clicked() {
                         connect = Some(session.clone());
                     }
-                    if ui
-                        .small_button("✎")
+                    if icon_small_button(ui, Icon::Edit, 12.0)
                         .on_hover_text(t(lang, L::Edit))
                         .clicked()
                     {
                         edit = Some(session.clone());
                     }
-                    if ui
-                        .small_button("🗑")
+                    if icon_small_button(ui, Icon::Trash, 12.0)
                         .on_hover_text(t(lang, L::Delete))
                         .clicked()
                     {
@@ -1821,8 +2469,7 @@ impl TermApp {
         let mut navigate: Option<Option<String>> = None;
         let lang = self.lang;
         ui.horizontal(|ui| {
-            if ui
-                .small_button("⬆")
+            if icon_small_button(ui, Icon::Up, 12.0)
                 .on_hover_text(t(lang, L::ExplorerParentTip))
                 .clicked()
             {
@@ -1834,7 +2481,7 @@ impl TermApp {
             }
             ui.label(egui::RichText::new(short_path(&self.explorer_path)).strong())
                 .on_hover_text(&self.explorer_path);
-            if ui.small_button("⟳").clicked() {
+            if icon_small_button(ui, Icon::Refresh, 12.0).clicked() {
                 self.refresh_explorer();
             }
         });
@@ -1846,11 +2493,8 @@ impl TermApp {
         let mut action = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, is_dir) in &self.explorer_entries {
-                let icon = if *is_dir { "📁" } else { "📄" };
-                if ui
-                    .selectable_label(false, format!("{icon} {name}"))
-                    .clicked()
-                {
+                let icon = if *is_dir { Icon::Explorer } else { Icon::File };
+                if icon_selectable(ui, icon, name, false, name).clicked() {
                     action = Some((name.clone(), *is_dir));
                 }
             }
@@ -2219,7 +2863,7 @@ impl TermApp {
         let locked = self.master().is_empty();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(t(lang, L::SavedPasswords)).strong());
-            if ui.add_enabled(!locked, egui::Button::new("＋")).clicked() {
+            if icon_button_enabled(ui, Icon::Plus, !locked, 13.0).clicked() {
                 self.passwords_open = true;
             }
         });
@@ -2253,8 +2897,7 @@ impl TermApp {
                     });
                     self.passwords_open = true;
                 }
-                if ui
-                    .add_enabled(!locked, egui::Button::new("🗑"))
+                if icon_small_button_enabled(ui, Icon::Trash, !locked, 12.0)
                     .on_hover_text(t(lang, L::DeletePassword))
                     .clicked()
                 {
@@ -2305,8 +2948,7 @@ impl TermApp {
         let lang = self.lang;
         let mut navigate: Option<String> = None;
         ui.horizontal(|ui| {
-            if ui
-                .small_button("⬆")
+            if icon_small_button(ui, Icon::Up, 12.0)
                 .on_hover_text(self.tr(L::ExplorerParentTip))
                 .clicked()
             {
@@ -2314,7 +2956,7 @@ impl TermApp {
                 navigate = crate::sftp::parent_of(&path);
             }
             let path = self.tabs[self.active].remote_path.clone();
-            // Truncated + pinned to its own side: a deep path must not push the ⟳ button away.
+            // Truncated + pinned to its own side: a deep path must not push the buttons away.
             egui::Sides::new().show(
                 ui,
                 |ui| {
@@ -2325,15 +2967,13 @@ impl TermApp {
                     .on_hover_text(&path);
                 },
                 |ui| {
-                    if ui
-                        .small_button("⟳")
+                    if icon_small_button(ui, Icon::Refresh, 12.0)
                         .on_hover_text(t(lang, L::Refresh))
                         .clicked()
                     {
                         self.refresh_remote();
                     }
-                    if ui
-                        .small_button("＋")
+                    if icon_small_button(ui, Icon::Plus, 12.0)
                         .on_hover_text(t(lang, L::NewFolder))
                         .clicked()
                     {
@@ -2345,8 +2985,7 @@ impl TermApp {
                             focus: true,
                         });
                     }
-                    if ui
-                        .small_button(format!("⬆ {}", t(lang, L::Upload)))
+                    if icon_label_button(ui, Icon::Up, t(lang, L::Upload))
                         .on_hover_text(t(lang, L::UploadTip))
                         .clicked()
                     {
@@ -2368,27 +3007,26 @@ impl TermApp {
         // No height cap: the listing fills the pane, and long names truncate instead of wrapping.
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, is_dir, size) in &entries {
+                let icon = if *is_dir { Icon::Explorer } else { Icon::File };
                 let text = if *is_dir {
-                    format!("📁 {name}")
+                    name.clone()
                 } else {
-                    format!("📄 {name}  {}", human_size(*size))
+                    format!("{name}  {}", human_size(*size))
                 };
                 let open = menu_open.as_deref() == Some(name.as_str());
-                let response = ui
-                    .add(egui::Button::selectable(open, text).truncate())
-                    .on_hover_text(name);
+                let response = icon_selectable(ui, icon, &text, open, name);
                 let mut picked = None;
                 // Right-click menu: the CRUD the remote pane needs (download included).
                 response.context_menu(|ui| {
-                    if !*is_dir && ui.button(format!("⬇ {}", t(lang, L::Download))).clicked() {
+                    if !*is_dir && ui.button(t(lang, L::Download)).clicked() {
                         picked = Some(RemoteAction::Download);
                         ui.close();
                     }
-                    if ui.button(format!("✏ {}", t(lang, L::Rename))).clicked() {
+                    if ui.button(t(lang, L::Rename)).clicked() {
                         picked = Some(RemoteAction::Rename);
                         ui.close();
                     }
-                    if ui.button(format!("🗑 {}", t(lang, L::Delete))).clicked() {
+                    if ui.button(t(lang, L::Delete)).clicked() {
                         picked = Some(RemoteAction::Delete);
                         ui.close();
                     }
@@ -2623,8 +3261,7 @@ impl TermApp {
                         return;
                     }
                 }
-                // Keep what was typed: `form` is a clone, so the next frame starts from it.
-                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                // Write the typing back; `is_some` keeps Cancel from reopening the dialog.
                 if self.upload_form.is_some() {
                     self.upload_form = Some(form);
                 }
@@ -2815,8 +3452,7 @@ impl TermApp {
                         return;
                     }
                 }
-                // Keep what was typed: `form` is a clone, so the next frame starts from it.
-                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                // Write the typing back; `is_some` keeps Cancel from reopening the dialog.
                 if self.rename_form.is_some() {
                     self.rename_form = Some(form);
                 }
@@ -2893,8 +3529,7 @@ impl TermApp {
                         .hint_text(t(lang, L::NewFolderHint))
                         .desired_width(260.0),
                 );
-                // Focus the field once: `＋` was clicked with the pointer, so the keyboard would
-                // otherwise stay on the button (`egui` only types into a focused widget).
+                // Focus the field once: `＋` was clicked, so the keyboard would stay on the button.
                 if form.focus {
                     field.request_focus();
                     form.focus = false;
@@ -2949,8 +3584,7 @@ impl TermApp {
                         return;
                     }
                 }
-                // Keep what was typed: `form` is a clone, so the next frame starts from it.
-                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                // Write the typing back; `is_some` keeps Cancel from reopening the dialog.
                 if self.new_folder_form.is_some() {
                     self.new_folder_form = Some(form);
                 }
@@ -3181,7 +3815,7 @@ fn service_engine<W: std::io::Write>(screen: &Mutex<Screen>, writer: &mut W) {
     }
 }
 
-/// `NEOTERM_SNAPSHOT=<file.ppm>` grabs a frame then exits; `NEOTERM_LOCK_IDLE_SECS=N` relocks after N idle seconds.
+/// Env knobs: `NEOTERM_SNAPSHOT` grabs a frame then exits; `NEOTERM_LOCK_IDLE_SECS=N` relocks after idle.
 struct Snapshot {
     path: String,
     frames: u32,
@@ -3239,6 +3873,8 @@ pub struct Settings {
     working_directory: String,
     /// UI language, stored as `application.language` (`en` / `id`).
     lang: Lang,
+    /// Chrome light/dark; `application.appearance` (`system` / `light` / `dark`).
+    appearance: Appearance,
     /// Shortcut per toggle, stored as text under `keymaps.<option key>`.
     bindings: BTreeMap<Toggle, String>,
 }
@@ -3404,7 +4040,14 @@ impl Settings {
                 .map(|value| value as f32)
                 .unwrap_or(DEFAULT_FONT_SIZE)
                 .clamp(FONT_MIN, FONT_MAX),
-            font_family: text("text.fontFamily1"),
+            font_family: {
+                let configured = text("text.fontFamily1");
+                if configured.trim().is_empty() {
+                    system_mono_family()
+                } else {
+                    configured
+                }
+            },
             scrollback: number("window.scrollbackLimit")
                 .map(|value| value as usize)
                 .unwrap_or(DEFAULT_SCROLLBACK)
@@ -3437,6 +4080,7 @@ impl Settings {
                     .map_or_else(Lang::from_env, |code| Lang::from_id(&code)),
             },
             bindings,
+            appearance: Appearance::from_id(&text("application.appearance")),
         }
     }
 
@@ -3491,6 +4135,10 @@ impl Settings {
                 serde_json::json!(self.working_directory),
             ),
             ("application.language", serde_json::json!(self.lang.id())),
+            (
+                "application.appearance",
+                serde_json::json!(self.appearance.id()),
+            ),
         ] {
             config.insert(key.to_owned(), value);
         }
@@ -3566,7 +4214,6 @@ impl TermApp {
         lang: Option<Lang>,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
         // Theme: `NEOTERM_THEME=<name>` picks `<data root>/themes/<name>.theme`.
         let theme = match std::env::var("NEOTERM_THEME") {
             Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
@@ -3578,8 +4225,7 @@ impl TermApp {
             }
         };
         let profile = Profile::open(crate::session::store::active_name());
-        // Re-read the settings so the dialog state and the app agree.
-        // `NEOTERM_SETTINGS=1` opens the dialog at startup too (used for snapshots).
+        // Re-read the settings; `NEOTERM_SETTINGS=1` also opens the dialog at startup (snapshots).
         let open_settings = std::env::var("NEOTERM_SETTINGS").is_ok()
             || shell.as_ref().is_some_and(|shell| shell.open_settings);
         let mut settings = shell.map_or_else(|| Settings::read(&profile), |shell| shell.settings);
@@ -3633,7 +4279,7 @@ impl TermApp {
             idle: Duration::from_secs_f32(idle),
             protocol,
             font,
-            palette: Palette::from_theme(&theme),
+            palette: Palette::from_theme(&theme, settings.appearance),
             theme,
             menubar,
             fullscreen: false,
@@ -3657,6 +4303,13 @@ impl TermApp {
             lock,
             sidebar_open: settings.sidebar,
             lang: settings.lang,
+            sidebar_width: profile
+                .config_value("ui.sidebarWidth")
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .unwrap_or(260.0)
+                .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            sidebar_dirty: false,
             sidebar_mode: match std::env::var("NEOTERM_SIDEBAR_MODE")
                 .unwrap_or_default()
                 .as_str()
@@ -3712,6 +4365,7 @@ impl TermApp {
         app.refresh_status();
         app.reload_sessions();
         app.load_history();
+        apply_visuals(&cc.egui_ctx, &app.theme, &app.palette);
         app.settings_changed(&cc.egui_ctx, true);
         // Window zoom from the profile (`text.zoomFactor`), `NEOTERM_ZOOM` winning for one run.
         let stored = app
@@ -3741,6 +4395,9 @@ impl TermApp {
         if family_changed {
             install_fonts(ctx, &self.settings.font_family);
         }
+        // Appearance is a palette input (dark/light), so rebuild chrome whenever settings change.
+        self.palette = Palette::from_theme(&self.theme, self.settings.appearance);
+        apply_visuals(ctx, &self.theme, &self.palette);
         self.font = FontId::monospace(self.settings.font_size);
         self.idle = Duration::from_secs_f32(self.settings.relock_idle);
         self.sidebar_open = self.settings.sidebar;
@@ -4089,17 +4746,7 @@ impl eframe::App for TermApp {
 }
 
 impl TermApp {
-    /// Keep the keyboard on the terminal grid, every frame (called from `pointer`).
-    ///
-    /// With no focused widget, egui turns a `Tab` into "focus the next widget"
-    /// ([`FocusDirection::Next`] in `Memory::begin_pass`): the focus walks into the toolbar and the
-    /// following `Space`/`Enter` presses a button there. With the grid focused, terminal keys never
-    /// reach a widget: `Tab`/arrows only move the focus when the focused widget's
-    /// [`egui::EventFilter`] allows it (`false` = the widget keeps the key). The events themselves
-    /// stay in the input, so `encode_all` still sends them to the PTY.
-    ///
-    /// Idempotent, so it also recovers after egui cleared the focus (e.g. `Escape` or the
-    /// dead-man's-switch when a dialog closed).
+    /// Keep the terminal grid focused so `Tab`/arrows go to the PTY, not to widget focus.
     fn claim_terminal_focus(&self, ui: &egui::Ui, grid: egui::Id) {
         if self.dialog_open() {
             return;
@@ -4214,7 +4861,7 @@ impl TermApp {
                 Pos2::new(area.max.x - SCROLLBAR_WIDTH, area.min.y),
                 area.max,
             );
-            painter.rect_filled(track, 0.0, Color32::from_rgb(0x18, 0x18, 0x18));
+            painter.rect_filled(track, 0.0, self.palette.chrome());
             let history = screen.history_size() as f32;
             let rows = lines as f32;
             let height = (track.height() * rows / (rows + history)).max(24.0);
@@ -4226,7 +4873,7 @@ impl TermApp {
                     Vec2::new(SCROLLBAR_WIDTH - 2.0, height),
                 ),
                 2.0,
-                Color32::from_rgb(0x50, 0x5a, 0x70),
+                self.palette.chrome_strong(),
             );
         }
 
@@ -4285,12 +4932,9 @@ impl TermApp {
     /// Find bar: Enter = next, Shift+Enter = previous, Esc = close (regex).
     fn find_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
+        let chrome = self.palette.chrome();
         egui::TopBottomPanel::top("find")
-            .frame(
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(0x1e, 0x1e, 0x1e))
-                    .inner_margin(4.0),
-            )
+            .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
                 let (changed, next, previous, escape) = ui
                     .horizontal(|ui| {
@@ -4612,8 +5256,7 @@ impl TermApp {
     }
 }
 
-/// PTY bytes for one frame of events + a copy flag for the selection (Shift = local clipboard).
-/// Parsed events ready to write; `ask` = the paste awaiting an alt-screen confirmation.
+/// PTY bytes for one frame of events; `ask` = the paste awaiting an alt-screen confirmation.
 fn encode_all(
     events: &[egui::Event],
     mode: TermMode,
@@ -4868,7 +5511,7 @@ mod tests {
         assert_eq!(SessionKind::from_id(""), SessionKind::Ssh);
     }
 
-    /// `self.screen()` is one `MutexGuard`; two calls in one statement self-deadlock, so the window freezes.
+    /// `self.screen()` is one `MutexGuard`; two calls in one statement self-deadlock.
     #[test]
     fn screen_lock_is_taken_at_most_once_per_line() {
         for (n, line) in include_str!("ui.rs").lines().enumerate() {
@@ -5136,6 +5779,27 @@ fn cjk_font_path() -> Option<String> {
         .find(|path| path.contains("NotoSansCJK-Regular"))
         .or_else(|| paths.first())
         .map(|path| (*path).to_owned())
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn parses_desktop_accent_and_font_values() {
+        // KDE `AccentColor` is `"r,g,b"`; unknown names give no color.
+        assert_eq!(parse_csv_rgb("61, 174, 233"), Some(Color32::from_rgb(61, 174, 233)));
+        assert_eq!(parse_csv_rgb("not,rgb"), None);
+        // GNOME accent names and elementary theme names both resolve.
+        assert!(gnome_accent("purple").is_some());
+        assert!(gnome_accent("nope").is_none());
+        assert_eq!(
+            elementary_accent("blueberry"),
+            Some(Color32::from_rgb(0x36, 0x89, 0xe6))
+        );
+        // An unmatched name is not a color.
+        assert!(elementary_accent("default").is_none());
+    }
 }
 
 #[cfg(test)]

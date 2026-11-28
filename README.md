@@ -3,7 +3,7 @@
 A WindTerm-style terminal multiplexer rebuilt from scratch in Rust — not a fork,
 not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
-[`rework/ROADMAP.md`](rework/ROADMAP.md).
+[`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Status
 
@@ -39,7 +39,7 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 110 tests, no framework
+cargo test                          # 119 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
@@ -170,6 +170,8 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | `src/ui.rs` | egui renderer, tabs, keyboard encoder, mouse/clipboard, lock screen |
 | `rework/` | WindTerm dossier + `ROADMAP.md` + `out/*.json` data |
 | `packaging/` | `.deb`/`.AppImage` script, `.desktop`, AppStream XML, SVG + PNG icon |
+
+Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Packaging
 

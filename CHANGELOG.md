@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versioning follows [SemVer](https://semver.org/).
+
+## [0.1.0] — 2026-11-28
+
+First usable release: milestones M0–M7 of [`rework/ROADMAP.md`](rework/ROADMAP.md).
+Still missing: split/docked panes, command palette, triggers, ZMODEM, serial.
+
+### Added
+
+- **M0 registry** — JSONC config loader, 526 actions / 269 options from the dossier
+  (`--dump`).
+- **Terminal core** — `alacritty_terminal` grid with reflow, scrollback, alt-screen,
+  wide chars, 256 colors; local PTY via `portable-pty`; `--replay` / `--record` for
+  headless checks.
+- **GUI** — `egui`/`eframe` renderer (per-run attributes, CJK via fontconfig),
+  keyboard encoder (Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste),
+  mouse reporting (SGR/X10), selection (drag, word, line, Shift-drag, autoscroll),
+  clipboard, scrollbar, `Ctrl+Shift+F` regex search.
+- **SSH** — `russh` sessions with password / key / agent auth, jump hosts,
+  keepalive, host keys, OSC 8 links.
+- **Sessions & secrets** — JSON profiles under `$NEOTERM_HOME` (default
+  `~/.neoterm`), stored sessions, master password (PBKDF2-HMAC-SHA256 +
+  AES-256-CBC), lock screen.
+- **Password manager** — per-profile saved logins (`terminal/onekeys.config`,
+  same sealing as sessions), picker in the session dialog, `session.oneKey`.
+- **Script engine** — QuickJS with all 17 root objects from `rework/out/script_api.json`;
+  480 dossier actions and keymaps run unmodified (`--script`, `--eval`).
+- **SFTP** — filer listing plus sequential transfer queue (`--sftp --ls/--get/--put`).
+- **Telnet** — RFC 854 subset (SGA/ECHO/TTYPE/NAWS, IAC unescaping), no extra crate.
+- **Tabs & statusbar** — `Ctrl+Shift+T` / `Ctrl+Shift+W` / `Ctrl+Shift+Tab`, tabs
+  inherit `cwd` from OSC 7; statusbar defined in JS (`data/statusbar.json`) and
+  updated live from the real window size.
+- **Sidebar** — Sessions / Explorer / History panes, SFTP remote pane, session
+  dialog (New/Edit/Delete).
+- **Themes, menus, locales** — data-driven themes, menu bar, toolbars; English +
+  Bahasa Indonesia.
+- **Settings dialog** — Tools → Settings: font, scrollback, wheel lines, idle
+  relock, shell + cwd, language, behaviour toggles with rebindable shortcuts;
+  writes WindTerm option names to `user.config`.
+- **Window zoom** — whole-window scale (`Ctrl`+`+`/`-`/`0`), saved as
+  `text.zoomFactor`; `NEOTERM_ZOOM` for one run.
+- **Profiles in the GUI** — Tools → Profiles: list, switch in place, create
+  (optional master password), delete with confirmation.
+- **Packaging** — `packaging/package.sh` builds `.deb` and `.AppImage`; installs as
+  `x-terminal-emulator` as well.
+
+### Changed
+
+- Data root moved from `~/.wind` to `~/.neoterm`, overridable with `NEOTERM_HOME`.
+- The master password is kept in memory for the run, so sealing/unsealing no longer
+  needs environment variables on every launch.
+- UI language defaults from `LC_ALL`/`LC_MESSAGES`/`LANG`; `--lang id` /
+  `NEOTERM_LANG=id` override it for one run.
+
+### Fixed
+
+- Saved SSH sessions now unseal stored secrets, accept `~` in the key path, and
+  report connection errors in the dialog instead of only on the terminal.
+- Key-file errors are readable: a `.pub` file is rejected before connecting with a
+  message naming the file, a bad path says which file was unreadable, and an
+  encrypted key points at ssh-agent. The session dialog validates the key on Save.
+- About dialog brand/link, profile form and About window dragging.

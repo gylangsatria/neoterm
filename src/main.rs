@@ -833,7 +833,7 @@ fn theme_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Ok(ExitCode::SUCCESS);
         }
     }
-    let name = name.cloned().unwrap_or_else(|| "dige-black".to_owned());
+    let name = name.cloned().unwrap_or_else(|| theme::DEFAULT.to_owned());
     let theme = theme::Theme::load(&name)?;
     println!("tema {}", theme.name);
     println!("background {}", theme.style.background);

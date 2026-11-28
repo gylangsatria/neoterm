@@ -1,6 +1,6 @@
 //! M7: themes from data -- UI colors + 16 ANSI colors (shape of `scheme.theme`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use eframe::egui;
 use serde::Deserialize;
@@ -26,12 +26,9 @@ pub struct Style {
 /// Bundled theme: just one (`dige-black`), hand-written, not a WindTerm asset.
 pub const BUNDLED: &str = include_str!("../data/themes/dige-black.theme");
 
-/// `~/.neoterm/themes`; a user theme replaces the bundled one of that name.
+/// `<data root>/themes`; a user theme replaces the bundled one of that name.
 pub fn themes_root() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => Path::new(&home).join(".neoterm/themes"),
-        None => PathBuf::from(".neoterm/themes"),
-    }
+    crate::session::store::data_root().join("themes")
 }
 
 impl Theme {

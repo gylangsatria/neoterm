@@ -132,6 +132,41 @@ fn profile_saves_a_password_manager_entry_and_links_a_session() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// `--profile <name>` sticks: the next start opens it again, `NEOTERM_HOME` moves the tree.
+#[test]
+fn profile_choice_sticks_for_the_next_start() {
+    let home = std::env::temp_dir().join(format!("neoterm-active-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
+            .env("HOME", &home)
+            .env("NEOTERM_HOME", &home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        run(&["--profile", "work", "--master-password", "master"])
+            .status
+            .success()
+    );
+    // The marker records the choice; the profile itself lands under `$NEOTERM_HOME`.
+    assert_eq!(
+        std::fs::read_to_string(home.join("active")).unwrap().trim(),
+        "work"
+    );
+    assert!(home.join("profiles/work/user.config").is_file());
+    // With the marker in place, a plain `--profile` run reports that same profile.
+    let output = run(&["--profile"]);
+    assert!(output.status.success(), "{:?}", output.status);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("profil work"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// `--profile --save --password` stores the secret encrypted, not in plaintext.
 #[test]
 fn profile_saves_the_password_encrypted() {

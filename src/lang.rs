@@ -174,15 +174,18 @@ pub enum L {
     ProfileNameTaken,
     Profiles,
     ProfileActive,
+    Switch,
+    DeleteProfile,
+    ConfirmDelete,
+    ProfileDeleted,
     ProfileMasterPassword,
     ProfileMasterHint,
-    ProfileCreated,
     ProfileCreateFailed,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 111] = [
+static EN_ID: [(&str, &str); 114] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -290,9 +293,12 @@ static EN_ID: [(&str, &str); 111] = [
     ("A profile with that name already exists.", "Profil dengan nama itu sudah ada."),
     ("Profiles", "Daftar profil"),
     ("active", "aktif"),
+    ("Switch", "Ganti"),
+    ("Delete profile", "Hapus profil"),
+    ("delete this profile and all its data?", "hapus profil ini beserta seluruh datanya?"),
+    ("profile {} deleted", "profil {} dihapus"),
     ("Master password (optional)", "Master password (opsional)"),
     ("empty = no master password", "kosong = tanpa master password"),
-    ("Profile {} created", "Profil {} dibuat"),
     ("profile not created: ", "profil gagal dibuat: "),
 ];
 

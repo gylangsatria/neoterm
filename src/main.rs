@@ -265,14 +265,16 @@ fn lock_screen(lock: bool) -> Option<(Profile, String)> {
     Some((profile, password.unwrap_or_default()))
 }
 
-/// Active profile name: `$NEOTERM_PROFILE`, default `default`.
+/// Active profile name: `$NEOTERM_PROFILE`, else the GUI's last switch, else `default`.
 fn profile_name() -> String {
-    std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned())
+    neoterm::session::store::active_name()
 }
 
 /// `--profile`: save/list sessions + manage the master password (no GUI).
 fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let mut name = profile_name();
+    let mut name = neoterm::session::store::active_name();
+    // A name on the CLI (`--profile work`) also becomes the active profile for the GUI.
+    let mut explicit = false;
     let mut save = None;
     let mut list = false;
     let mut master = None;
@@ -292,11 +294,18 @@ fn profile_(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--saved-password" => saved = Some(take(args, &mut i, "--saved-password")?),
             "--user" => user = Some(take(args, &mut i, "--user")?),
             "--list" => list = true,
-            other => name = other.to_owned(),
+            other => {
+                name = other.to_owned();
+                explicit = true;
+            }
         }
         i += 1;
     }
     let profile = Profile::open(name);
+    // `--profile <name>` sticks for the GUI too (same slot the Tools -> Profiles switch writes).
+    if explicit {
+        let _ = neoterm::session::store::set_active_name(&profile.name);
+    }
     if let Some(master) = &master {
         profile.set_master_password(master)?;
         println!("master password diset untuk profil {}", profile.name);

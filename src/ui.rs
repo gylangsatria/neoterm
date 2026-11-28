@@ -403,6 +403,8 @@ struct TermApp {
     /// Tools -> Profile: profile list dialog + New Profile form.
     profiles_open: bool,
     profiles: Vec<String>,
+    /// Profile whose deletion waits for confirmation (`🗑` in Tools -> Profiles).
+    confirm_delete: Option<String>,
     new_profile: ProfileForm,
     /// Cached `user.config` values the GUI can edit; `settings_changed` applies them.
     settings: Settings,
@@ -860,7 +862,8 @@ impl TermApp {
         egui::Window::new("About NeoTerm")
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            // No anchor: an anchored window cannot be dragged.
+            .default_pos(ctx.content_rect().center() - Vec2::new(150.0, 80.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("NeoTerm").heading());
@@ -1000,9 +1003,9 @@ impl TermApp {
         }
         if let Some(form) = edit {
             self.password_form = Some(form);
-        }
-        if form_save {
-            if let Some(mut form) = self.password_form.take() {
+        } else if form_save {
+            // `form` local = field state of this frame; keep it open when saving fails.
+            if let Some(mut form) = form {
                 match self.store_password(&mut form) {
                     Ok(()) => self.reload_passwords(),
                     Err(error) => {
@@ -1011,8 +1014,9 @@ impl TermApp {
                     }
                 }
             }
-        } else if !form_cancel && let Some(current) = self.password_form.take() {
-            self.password_form = Some(current);
+        } else if !form_cancel {
+            // Put this frame's form back; `self.password_form` was emptied at the top.
+            self.password_form = form;
         }
         self.passwords_open = open;
     }
@@ -1036,7 +1040,7 @@ impl TermApp {
         self.save_passwords()
     }
 
-    /// Tools -> Profiles: list `~/.neoterm/profiles` and create a new one.
+    /// Tools -> Profiles: list, switch, create and delete profiles.
     fn profiles_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let mut open = self.profiles_open;
@@ -1045,30 +1049,68 @@ impl TermApp {
         }
         let mut create = false;
         let mut escape = false;
+        let mut switch: Option<String> = None;
+        let mut ask_delete: Option<String> = None;
+        let (mut do_delete, mut cancel_delete) = (false, false);
+        // The row actions run after the window closes, so they can borrow `self` mutably.
+        let profiles = self.profiles.clone();
+        let active = self.profile.name.clone();
+        let confirm = self.confirm_delete.clone();
         egui::Window::new(t(lang, L::Profiles))
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
+            .default_width(380.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "{}: {}",
-                    t(lang, L::ProfileActive),
-                    self.profile.name
-                ));
+                ui.label(format!("{}: {active}", t(lang, L::ProfileActive)));
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(180.0)
                     .show(ui, |ui| {
-                        for name in &self.profiles {
-                            let label = if *name == self.profile.name {
+                        for name in &profiles {
+                            let current = *name == active;
+                            let label = if current {
                                 format!("{name} — {}", t(lang, L::ProfileActive))
                             } else {
                                 name.clone()
                             };
-                            ui.label(label);
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(!current, egui::Button::new("🗑"))
+                                            .on_hover_text(t(lang, L::DeleteProfile))
+                                            .clicked()
+                                        {
+                                            ask_delete = Some(name.clone());
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !current,
+                                                egui::Button::new(t(lang, L::Switch)),
+                                            )
+                                            .clicked()
+                                        {
+                                            switch = Some(name.clone());
+                                        }
+                                    },
+                                );
+                            });
                         }
                     });
+                if let Some(name) = &confirm {
+                    ui.separator();
+                    ui.colored_label(
+                        Color32::LIGHT_RED,
+                        format!("{name}: {}", t(lang, L::ConfirmDelete)),
+                    );
+                    ui.horizontal(|ui| {
+                        do_delete = ui.button(t(lang, L::DeleteProfile)).clicked();
+                        cancel_delete = ui.button(t(lang, L::Cancel)).clicked();
+                    });
+                }
                 ui.separator();
                 ui.strong(t(lang, L::NewProfile));
                 form_row(ui, t(lang, L::ProfileName), |ui| {
@@ -1097,17 +1139,68 @@ impl TermApp {
                 escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             });
         self.profiles_open = open && !escape;
-        if !create {
-            return;
+        if let Some(name) = ask_delete {
+            self.confirm_delete = Some(name);
         }
-        match self.create_profile() {
-            // A new profile becomes active on the next start (`NEOTERM_PROFILE`); say so.
-            Ok(message) => self.show_status(&message),
-            Err(error) => self.new_profile.error = Some(error),
+        if cancel_delete {
+            self.confirm_delete = None;
+        }
+        if do_delete && let Some(name) = self.confirm_delete.take() {
+            self.delete_profile(&name);
+        }
+        if let Some(name) = switch {
+            self.switch_profile(&name, "");
+        }
+        if create {
+            let master = self.new_profile.master.clone();
+            match self.create_profile() {
+                Ok(name) => self.switch_profile(&name, &master),
+                Err(error) => self.new_profile.error = Some(error),
+            }
         }
     }
 
-    /// Create the profile described by `new_profile` and refresh the list.
+    /// Point the running app at another profile: settings, sessions, passwords, lock.
+    /// `master` is the password just typed when the profile was created; empty = ask for it.
+    fn switch_profile(&mut self, name: &str, master: &str) {
+        if name == self.profile.name {
+            return;
+        }
+        self.profile = Profile::open(name.to_owned());
+        // The next start opens the same profile (`NEOTERM_PROFILE` still wins when set).
+        let _ = crate::session::store::set_active_name(name);
+        self.settings = Settings::read(&self.profile);
+        self.lang = self.settings.lang;
+        self.sidebar_open = self.settings.sidebar;
+        // A profile with a master password must be unlocked again, right now.
+        self.lock = self
+            .profile
+            .has_master_password()
+            .then(|| LockState::new(self.profile.clone(), master));
+        self.unlocked_loaded = false;
+        self.passwords_loaded = false;
+        self.passwords.clear();
+        self.password_form = None;
+        self.session_form = None;
+        self.pending_password = None;
+        self.reload_sessions();
+        self.show_status(&format!("{}: {name}", t(self.lang, L::ProfileActive)));
+    }
+
+    /// Delete a profile directory after the confirmation; the active profile is kept.
+    fn delete_profile(&mut self, name: &str) {
+        if name == self.profile.name {
+            return;
+        }
+        let error = Profile::open(name.to_owned()).delete().err();
+        self.profiles = Profile::names();
+        match error {
+            None => self.show_status(&t(self.lang, L::ProfileDeleted).replace("{}", name)),
+            Some(error) => self.show_status(&error.to_string()),
+        }
+    }
+
+    /// Create the profile from `new_profile`; returns its name for the switch.
     fn create_profile(&mut self) -> Result<String, String> {
         let lang = self.lang;
         let name = self.new_profile.name.trim().to_owned();
@@ -1129,7 +1222,7 @@ impl TermApp {
         }
         self.profiles = Profile::names();
         self.new_profile = ProfileForm::default();
-        Ok(t(lang, L::ProfileCreated).replace("{}", &name))
+        Ok(name)
     }
 
     /// GUI Settings (`Window.OpenSettings`): every option this app actually honours.
@@ -2801,7 +2894,7 @@ impl TermApp {
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        // Theme: `NEOTERM_THEME=<name>` picks `~/.neoterm/themes/<name>.theme`.
+        // Theme: `NEOTERM_THEME=<name>` picks `<data root>/themes/<name>.theme`.
         let theme = match std::env::var("NEOTERM_THEME") {
             Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
                 eprintln!("neoterm: {error}; pakai tema terbundel");
@@ -2811,9 +2904,7 @@ impl TermApp {
                 Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
             }
         };
-        let profile = Profile::open(
-            std::env::var("NEOTERM_PROFILE").unwrap_or_else(|_| "default".to_owned()),
-        );
+        let profile = Profile::open(crate::session::store::active_name());
         // Re-read the settings so the dialog state and the app agree.
         // `NEOTERM_SETTINGS=1` opens the dialog at startup too (used for snapshots).
         let open_settings = std::env::var("NEOTERM_SETTINGS").is_ok()
@@ -2875,7 +2966,7 @@ impl TermApp {
             fullscreen: false,
             palette_open: false,
             palette_query: String::new(),
-            about_open: false,
+            about_open: std::env::var("NEOTERM_ABOUT").is_ok(),
             snapshot: std::env::var("NEOTERM_SNAPSHOT").ok().map(|path| Snapshot {
                 path,
                 frames: 0,
@@ -2925,10 +3016,14 @@ impl TermApp {
             settings_open: open_settings,
             capture: None,
             passwords_open: std::env::var("NEOTERM_PASSWORDS_DIALOG").is_ok(),
-            password_form: None,
+            // `NEOTERM_PASSWORD_FORM=1`: open the entry form too (snapshots).
+            password_form: std::env::var("NEOTERM_PASSWORD_FORM")
+                .is_ok()
+                .then(PasswordForm::default),
             passwords: Vec::new(),
             profiles_open: false,
             profiles: Vec::new(),
+            confirm_delete: None,
             new_profile: ProfileForm::default(),
             unlocked_loaded: false,
             passwords_loaded: false,

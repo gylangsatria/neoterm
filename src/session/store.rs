@@ -205,7 +205,7 @@ impl Profile {
         self.root.join("terminal/onekeys.config")
     }
 
-    /// Every profile name under `~/.neoterm/profiles` (sorted), for the Tools -> Profile dialog.
+    /// Every profile name under the data root (sorted), for the Tools -> Profiles dialog.
     pub fn names() -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(profiles_root()) else {
             return Vec::new();
@@ -349,14 +349,56 @@ impl Profile {
     fn key_for(&self, password: &str) -> [u8; AES_KEY_LEN] {
         derive_key(password, self.name.as_bytes())
     }
+    /// Remove the whole profile directory (sessions, passwords, config).
+    pub fn delete(&self) -> Result<(), BoxError> {
+        std::fs::remove_dir_all(&self.root)?;
+        Ok(())
+    }
 }
 
-/// `~/.neoterm/profiles`; tests set `Profile.root` so `$HOME` is never touched.
-pub fn profiles_root() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => Path::new(&home).join(".neoterm/profiles"),
-        None => PathBuf::from(".neoterm/profiles"),
+/// Root of the user data tree: `$NEOTERM_HOME` when set, else `~/.neoterm`.
+pub fn data_root() -> PathBuf {
+    match std::env::var_os("NEOTERM_HOME") {
+        Some(root) if !root.is_empty() => PathBuf::from(root),
+        _ => match std::env::var_os("HOME") {
+            Some(home) => Path::new(&home).join(".neoterm"),
+            None => PathBuf::from(".neoterm"),
+        },
     }
+}
+
+/// `<data root>/profiles`; tests set `Profile.root` so the environment is never touched.
+pub fn profiles_root() -> PathBuf {
+    data_root().join("profiles")
+}
+
+/// Marker file holding the profile the GUI last switched to.
+fn active_path() -> PathBuf {
+    data_root().join("active")
+}
+
+/// Profile for this start: `$NEOTERM_PROFILE` wins, then the GUI's last choice, else `default`.
+pub fn active_name() -> String {
+    if let Ok(name) = std::env::var("NEOTERM_PROFILE")
+        && !name.is_empty()
+    {
+        return name;
+    }
+    std::fs::read_to_string(active_path())
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "default".to_owned())
+}
+
+/// Remember a profile switch for the next start (the running app switches in place).
+pub fn set_active_name(name: &str) -> Result<(), BoxError> {
+    let path = active_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, name)?;
+    Ok(())
 }
 
 /// PBKDF2-HMAC-SHA256 -> 32 bytes.
@@ -483,6 +525,16 @@ mod tests {
             .unwrap();
         assert_ne!(blob, again);
         std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn delete_removes_the_whole_profile_tree() {
+        let profile = profile("default");
+        profile.create().unwrap();
+        profile.save_sessions(&[]).unwrap();
+        assert!(profile.root.is_dir());
+        profile.delete().unwrap();
+        assert!(!profile.root.exists(), "direktori profil masih ada");
     }
 
     #[test]

@@ -14,6 +14,11 @@ pub trait Session: Send {
     fn screen(&self) -> Arc<Mutex<Screen>>;
 
     fn poll_exit(&mut self) -> bool;
+
+    /// Re-open dropped transports (SSH); the default is a no-op for PTY/telnet.
+    fn reconnect(&mut self, _columns: u16, _rows: u16) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
 }
 
 /// Feed bytes into the grid and return the engine's reply for the peer.

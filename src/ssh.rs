@@ -1,15 +1,18 @@
 //! SSH session (russh 0.65): connect -> auth -> PTY -> shell + jump hosts (`known_hosts`).
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{Channel, ChannelMsg, ChannelWriteHalf, Disconnect};
+use russh::{Channel, ChannelMsg, ChannelOpenFailure, ChannelWriteHalf, Disconnect};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::session::{feed, Session};
+use crate::session::{Session, feed};
 use crate::term::Screen;
 
 #[derive(Clone)]
@@ -23,8 +26,11 @@ pub struct Endpoint {
 #[derive(Clone)]
 pub enum Auth {
     Password(String),
-    /// No passphrase; the RSA hash comes from `best_supported_rsa_hash`.
-    KeyFile(String),
+    /// Key file; `passphrase` unlocks an encrypted key (`session.keyPassphrase`).
+    KeyFile {
+        path: String,
+        passphrase: Option<String>,
+    },
     /// Every identity comes from `$SSH_AUTH_SOCK`.
     Agent,
 }
@@ -35,12 +41,19 @@ impl Endpoint {
     }
 }
 
+#[derive(Clone)]
 pub struct SshConfig {
     pub term: String,
     pub keepalive: Duration,
     /// `Some` = one-shot exec (no interactive shell PTY).
     pub command: Option<String>,
     pub host_keys: HostKeys,
+    /// Forward `$SSH_AUTH_SOCK` to the server (`ssh.agentForwarding`).
+    pub agent_forward: bool,
+    /// `session.proxyCommand`: a program dialed for the TCP tunnel (`%h`/`%p`/`%r` expanded).
+    pub proxy_command: Option<String>,
+    /// Auto-reconnect attempts after a drop (0 = off).
+    pub reconnect: u32,
 }
 
 /// How to verify the server host key.
@@ -95,6 +108,9 @@ impl Default for SshConfig {
             keepalive: Duration::from_secs(30),
             command: None,
             host_keys: HostKeys::default(),
+            agent_forward: false,
+            proxy_command: None,
+            reconnect: 0,
         }
     }
 }
@@ -123,18 +139,113 @@ impl client::Handler for Client {
         learn_known_hosts_path(&self.host, self.port, &key, path)?;
         Ok(true)
     }
+
+    /// Bridge a forwarded agent channel to `$SSH_AUTH_SOCK` (raw byte copy, no agent awareness).
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<russh::client::Msg>,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        let Ok(agent) = AgentClient::connect_env().await else {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let mut agent = agent.into_inner();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut agent).await;
+        });
+        Ok(())
+    }
+}
+
+/// `session.proxyCommand` expansion: `%h` host, `%p` port, `%r` user.
+pub fn expand_proxy_command(command: &str, endpoint: &Endpoint) -> String {
+    command
+        .replace("%h", &endpoint.host)
+        .replace("%p", &endpoint.port.to_string())
+        .replace("%r", &endpoint.user)
 }
 
 /// Accept either `TcpStream` or `ChannelStream` (the jump-host path).
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
 
-/// Connect + auth one endpoint (shell & SFTP); ponytail: no jump hop yet.
+/// A `ProxyCommand`'s stdio: child stdin is the write side, stdout the read side.
+struct ProxyStdio {
+    _child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+}
+
+impl AsyncRead for ProxyStdio {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdout).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ProxyStdio {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().stdin).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdin).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdin).poll_shutdown(cx)
+    }
+}
+
+/// Open the TCP tunnel to `endpoint`, through `ProxyCommand` when configured.
+async fn transport(
+    endpoint: &Endpoint,
+    config: &SshConfig,
+) -> Result<Box<dyn Stream>, Box<dyn std::error::Error>> {
+    let command = match &config.proxy_command {
+        Some(command) => expand_proxy_command(command, endpoint),
+        None => {
+            return Ok(Box::new(
+                tokio::net::TcpStream::connect(endpoint.address()).await?,
+            ));
+        }
+    };
+    let mut child = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|error| format!("proxy command gagal dijalankan: {error}"))?;
+    let stdin = child.stdin.take().ok_or("proxy command tanpa stdin")?;
+    let stdout = child.stdout.take().ok_or("proxy command tanpa stdout")?;
+    Ok(Box::new(ProxyStdio {
+        _child: child,
+        stdin,
+        stdout,
+    }))
+}
+
+/// Connect + auth one endpoint (shell & SFTP).
 pub async fn connect_authenticated(
     endpoint: &Endpoint,
     config: &SshConfig,
 ) -> Result<Handle<Client>, Box<dyn std::error::Error>> {
-    let stream: Box<dyn Stream> = Box::new(tokio::net::TcpStream::connect(endpoint.address()).await?);
+    let stream = transport(endpoint, config).await?;
     SshSession::authenticated(endpoint, stream, config).await
 }
 
@@ -151,6 +262,9 @@ pub struct SshSession {
     /// Set by the reader task when the channel hits EOF/close.
     closed: Arc<std::sync::atomic::AtomicBool>,
     exited: bool,
+    /// Reconnect: the whole chain (jumps then target) + the connect options.
+    chain: Vec<Endpoint>,
+    config: SshConfig,
 }
 
 /// The part of a session without a runtime; `connect` attaches the runtime.
@@ -160,6 +274,8 @@ struct Parts {
     handle: Handle<Client>,
     screen: Arc<Mutex<Screen>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    chain: Vec<Endpoint>,
+    config: SshConfig,
 }
 
 impl SshSession {
@@ -175,8 +291,23 @@ impl SshSession {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let chain: Vec<&Endpoint> = jumps.iter().chain(std::iter::once(target)).collect();
-        let parts = runtime.block_on(Self::open(&runtime, &chain, columns, rows, config))?;
+        let chain: Vec<Endpoint> = jumps
+            .iter()
+            .chain(std::iter::once(target))
+            .cloned()
+            .collect();
+        let screen = Arc::new(Mutex::new(Screen::new(
+            columns as usize,
+            rows as usize,
+            10_000,
+        )));
+        let parts = runtime.block_on(Self::open(
+            &chain,
+            columns,
+            rows,
+            config,
+            Arc::clone(&screen),
+        ))?;
         Ok(Self {
             runtime: runtime.handle().clone(),
             writer: parts.writer,
@@ -184,23 +315,27 @@ impl SshSession {
             handle: parts.handle,
             screen: parts.screen,
             closed: parts.closed,
+            chain: parts.chain,
+            config: parts.config,
             exited: false,
             _runtime: runtime,
         })
     }
 
     async fn open(
-        runtime: &tokio::runtime::Runtime,
-        chain: &[&Endpoint],
+        chain: &[Endpoint],
         columns: u16,
         rows: u16,
         config: &SshConfig,
+        screen: Arc<Mutex<Screen>>,
     ) -> Result<Parts, Box<dyn std::error::Error>> {
-        let screen = Arc::new(Mutex::new(Screen::new(columns as usize, rows as usize, 10_000)));
+        screen
+            .lock()
+            .unwrap()
+            .resize(columns as usize, rows as usize);
         let first = chain.first().ok_or("jumps + target kosong")?;
 
-        let mut stream: Option<Box<dyn Stream>> =
-            Some(Box::new(tokio::net::TcpStream::connect(first.address()).await?));
+        let mut stream: Option<Box<dyn Stream>> = Some(transport(first, config).await?);
         let mut jumps = Vec::new();
         let mut handle: Option<Handle<Client>> = None;
         for endpoint in chain {
@@ -217,8 +352,8 @@ impl SshSession {
                 jumps.push(previous);
                 stream = Some(Box::new(forwarded.into_stream()));
             }
-            let transport = stream.take().expect("transport sudah dibuka di atas");
-            handle = Some(Self::authenticated(endpoint, transport, config).await?);
+            let pipe = stream.take().expect("transport sudah dibuka di atas");
+            handle = Some(Self::authenticated(endpoint, pipe, config).await?);
         }
 
         let handle = handle.expect("chain tidak kosong");
@@ -229,7 +364,7 @@ impl SshSession {
         let replies = Arc::clone(&writer);
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done = Arc::clone(&closed);
-        runtime.spawn(async move {
+        tokio::spawn(async move {
             while let Some(message) = reader.wait().await {
                 match message {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
@@ -245,10 +380,17 @@ impl SshSession {
             done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
 
-        Ok(Parts { writer, jumps, handle, screen, closed })
+        Ok(Parts {
+            writer,
+            jumps,
+            handle,
+            screen,
+            closed,
+            chain: chain.to_vec(),
+            config: config.clone(),
+        })
     }
 }
-
 
 impl SshSession {
     /// Connect + authenticate (no channel) one endpoint.
@@ -279,6 +421,10 @@ impl SshSession {
         config: &SshConfig,
     ) -> Result<Channel<client::Msg>, Box<dyn std::error::Error>> {
         let channel = handle.channel_open_session().await?;
+        // Ask the server to forward the agent before the shell starts using it.
+        if config.agent_forward {
+            channel.agent_forward(false).await?;
+        }
         match &config.command {
             Some(command) => channel.exec(true, command.clone()).await?,
             None => {
@@ -293,14 +439,17 @@ impl SshSession {
 }
 
 /// Check a key file; the error text goes straight into the session dialog.
-pub fn validate_identity(path: &str) -> Result<(), String> {
-    load_identity(path)
+pub fn validate_identity(path: &str, passphrase: Option<&str>) -> Result<(), String> {
+    load_identity(path, passphrase)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
 /// Load a private key, expanding `~`; a public key or unreadable file explains itself.
-fn load_identity(path: &str) -> Result<russh::keys::PrivateKey, Box<dyn std::error::Error>> {
+fn load_identity(
+    path: &str,
+    passphrase: Option<&str>,
+) -> Result<russh::keys::PrivateKey, Box<dyn std::error::Error>> {
     let path = expand_home(path);
     let name = display_name(&path);
     let text = std::fs::read_to_string(&path)
@@ -309,12 +458,14 @@ fn load_identity(path: &str) -> Result<russh::keys::PrivateKey, Box<dyn std::err
         let message = format!("{name} adalah kunci publik; pakai kunci privatnya (tanpa .pub)");
         return Err(message.into());
     }
-    let hint = if text.contains("BEGIN ENCRYPTED") || text.contains("ENCRYPTED PRIVATE KEY") {
-        "; terenkripsi: passphrase belum didukung, pakai ssh-agent"
-    } else {
-        ""
-    };
-    russh::keys::decode_secret_key(&text, None).map_err(|error| {
+    russh::keys::decode_secret_key(&text, passphrase).map_err(|error| {
+        // OpenSSH's encrypted keys keep the plain header, so key the hint off the error text.
+        let encrypted = error.to_string().to_ascii_lowercase().contains("encrypt");
+        let hint = if encrypted && passphrase.is_none() {
+            "; kunci terenkripsi: isi `session.keyPassphrase` atau pakai ssh-agent"
+        } else {
+            ""
+        };
         format!("{name} bukan kunci privat yang bisa dibaca: {error}{hint}").into()
     })
 }
@@ -344,17 +495,18 @@ async fn authenticate(
     endpoint: &Endpoint,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ok = match &endpoint.auth {
-        Auth::Password(password) => {
-            handle
-                .authenticate_password(endpoint.user.clone(), password.clone())
-                .await?
-                .success()
-        }
-        Auth::KeyFile(path) => {
-            let key = Arc::new(load_identity(path)?);
+        Auth::Password(password) => handle
+            .authenticate_password(endpoint.user.clone(), password.clone())
+            .await?
+            .success(),
+        Auth::KeyFile { path, passphrase } => {
+            let key = Arc::new(load_identity(path, passphrase.as_deref())?);
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             handle
-                .authenticate_publickey(endpoint.user.clone(), PrivateKeyWithHashAlg::new(key, hash))
+                .authenticate_publickey(
+                    endpoint.user.clone(),
+                    PrivateKeyWithHashAlg::new(key, hash),
+                )
                 .await?
                 .success()
         }
@@ -389,8 +541,52 @@ async fn agent_auth(
     Ok(false)
 }
 
+impl SshSession {
+    /// Re-open the whole chain into the same `Screen` (used by `Terminal.ReconnectSession`).
+    pub fn reopen(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>> {
+        let screen = Arc::clone(&self.screen);
+        screen.lock().unwrap().reset();
+        let parts = self.runtime.block_on(Self::open(
+            &self.chain,
+            columns,
+            rows,
+            &self.config,
+            Arc::clone(&screen),
+        ))?;
+        // Drop the old handle/jumps only after the new ones exist.
+        self.writer = parts.writer;
+        self.jumps = parts.jumps;
+        self.handle = parts.handle;
+        self.closed = parts.closed;
+        self.exited = false;
+        Ok(())
+    }
+
+    /// Rewind for a retry: viewer back to the bottom, input locked until the screen is refreshed.
+    fn rewind(&mut self) {
+        self.screen.lock().unwrap().reset();
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.exited = false;
+    }
+}
+
 impl Session for SshSession {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        // A dead channel: try the configured reconnects once before giving up on this write.
+        if self.closed.load(std::sync::atomic::Ordering::Relaxed) && self.config.reconnect > 0 {
+            self.rewind();
+            for _ in 0..self.config.reconnect {
+                let (columns, rows) = {
+                    let screen = self.screen.lock().unwrap();
+                    (screen.columns() as u16, screen.screen_lines() as u16)
+                };
+                if self.reopen(columns, rows).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
         let writer = Arc::clone(&self.writer);
         let bytes = bytes.to_vec();
         self.runtime
@@ -405,13 +601,20 @@ impl Session for SshSession {
             .unwrap()
             .resize(columns as usize, rows as usize);
         let writer = Arc::clone(&self.writer);
-        self.runtime
-            .block_on(async move { writer.window_change(columns as u32, rows as u32, 0, 0).await })?;
+        self.runtime.block_on(async move {
+            writer
+                .window_change(columns as u32, rows as u32, 0, 0)
+                .await
+        })?;
         Ok(())
     }
 
     fn screen(&self) -> Arc<Mutex<Screen>> {
         Arc::clone(&self.screen)
+    }
+
+    fn reconnect(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>> {
+        self.reopen(columns, rows)
     }
 
     fn poll_exit(&mut self) -> bool {
@@ -444,15 +647,24 @@ mod tests {
             expand_under("~/.ssh/id_rsa", home.clone()),
             std::path::PathBuf::from("/home/me/.ssh/id_rsa")
         );
-        assert_eq!(expand_under("~", home.clone()), std::path::PathBuf::from("/home/me"));
+        assert_eq!(
+            expand_under("~", home.clone()),
+            std::path::PathBuf::from("/home/me")
+        );
         // Relative and `~user` paths are left alone.
-        assert_eq!(expand_under("keys/id_rsa", home.clone()), std::path::PathBuf::from("keys/id_rsa"));
+        assert_eq!(
+            expand_under("keys/id_rsa", home.clone()),
+            std::path::PathBuf::from("keys/id_rsa")
+        );
         assert_eq!(
             expand_under("~nix/.ssh/id_rsa", home.clone()),
             std::path::PathBuf::from("~nix/.ssh/id_rsa")
         );
         // No HOME, no expansion.
-        assert_eq!(expand_under("~/.ssh/id_rsa", None), std::path::PathBuf::from("~/.ssh/id_rsa"));
+        assert_eq!(
+            expand_under("~/.ssh/id_rsa", None),
+            std::path::PathBuf::from("~/.ssh/id_rsa")
+        );
     }
 
     /// `.pub` content is spotted before the decoder sees it.
@@ -477,12 +689,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("neoterm-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let missing = dir.join("tidak-ada");
-        let error = load_identity(&missing.display().to_string()).unwrap_err();
+        let error = load_identity(&missing.display().to_string(), None).unwrap_err();
         assert!(error.to_string().contains("tidak bisa membaca"), "{error}");
 
         let public = dir.join("id_rsa.pub");
         std::fs::write(&public, "ssh-rsa AAAA gylang@host\n").unwrap();
-        let error = load_identity(&public.display().to_string()).unwrap_err();
+        let error = load_identity(&public.display().to_string(), None).unwrap_err();
         let text = error.to_string();
         assert!(text.contains("kunci publik"), "{text}");
         assert!(text.contains("id_rsa.pub"), "{text}");
@@ -496,8 +708,23 @@ mod tests {
         let key =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/test_user_ed25519");
         assert_eq!(display_name(&key), "test_user_ed25519");
-        assert!(load_identity(&key.display().to_string()).is_ok());
-        assert!(validate_identity(&key.display().to_string()).is_ok());
-        assert!(validate_identity("tests/keys/test_user_ed25519.pub").is_err());
+        assert!(load_identity(&key.display().to_string(), None).is_ok());
+        assert!(validate_identity(&key.display().to_string(), None).is_ok());
+        assert!(validate_identity("tests/keys/test_user_ed25519.pub", None).is_err());
+    }
+
+    /// `%h`/`%p`/`%r` in a ProxyCommand expand from the endpoint.
+    #[test]
+    fn proxy_command_expands_placeholders() {
+        let endpoint = Endpoint {
+            host: "host.internal".into(),
+            port: 2222,
+            user: "deploy".into(),
+            auth: Auth::Agent,
+        };
+        assert_eq!(
+            expand_proxy_command("nc %h %p -l -u %r", &endpoint),
+            "nc host.internal 2222 -l -u deploy"
+        );
     }
 }

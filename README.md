@@ -15,15 +15,16 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 |---|---|
 | Terminal engine (`alacritty_terminal`) | grid, reflow, scrollback, alt-screen, wide chars, 256 colors |
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
+| SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
 | Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
 | Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll), `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Sessions & secrets | JSON profiles under `$NEOTERM_HOME/profiles/<name>/` (default `~/.neoterm`), `--profile`, master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |
 | Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
-| SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename (`--sftp`) |
+| SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename/chmod, resume + recursive folders, progress/pause/cancel, remote pane (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
-| Tabs & statusbar | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
+| Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
@@ -32,7 +33,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Profiles | Tools → Profiles lists the profiles, switches to one in place, creates a new one (optional master password) and deletes with confirmation — no CLI needed; the last switch is remembered in `<root>/active` |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
 
-Not there yet: split panes, docked panes, command palette, triggers/applets, ZMODEM,
+Not there yet: docked panes, command palette, triggers/applets, ZMODEM,
 serial. Full list and cut list in ROADMAP §1.
 
 ## Build & run

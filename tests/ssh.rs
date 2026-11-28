@@ -7,6 +7,7 @@ use neoterm::session::Session;
 use neoterm::ssh::{Auth, Endpoint, HostKeys, SshConfig, SshSession};
 use russh::server::{self, Auth as ServerAuth, Msg, Server as _, Session as ServerSession};
 use russh::{Channel, ChannelId, Pty};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const HOST_KEY: &str = include_str!("keys/test_host_ed25519");
 
@@ -24,6 +25,8 @@ struct Store {
     forward: Mutex<HashMap<u32, String>>,
     shell_output: Mutex<String>,
     exec_output: Mutex<String>,
+    /// Set when the client asked for `auth-agent-req@openssh.com`.
+    agent_forward_requested: AtomicBool,
 }
 
 impl Store {
@@ -167,6 +170,18 @@ impl server::Handler for Handler {
         self.rows = rows as usize;
         session.channel_success(channel)?;
         Ok(())
+    }
+
+    /// The client asked for agent forwarding: succeed and remember it.
+    async fn agent_request(
+        &mut self,
+        _channel: ChannelId,
+        _session: &mut ServerSession,
+    ) -> Result<bool, Self::Error> {
+        self.store
+            .agent_forward_requested
+            .store(true, Ordering::Relaxed);
+        Ok(true)
     }
 }
 
@@ -416,7 +431,10 @@ fn publickey_file_authenticates() {
         host: "127.0.0.1".into(),
         port,
         user: "tester".into(),
-        auth: Auth::KeyFile(key.display().to_string()),
+        auth: Auth::KeyFile {
+            path: key.display().to_string(),
+            passphrase: None,
+        },
     };
     let mut session = SshSession::connect(&[], &endpoint, 80, 24, &test_config()).unwrap();
     assert!(wait_for(&mut session, "ready").contains("ready"));
@@ -431,7 +449,10 @@ fn pointing_at_the_public_key_is_reported_before_auth() {
         host: "127.0.0.1".into(),
         port,
         user: "tester".into(),
-        auth: Auth::KeyFile(key.display().to_string()),
+        auth: Auth::KeyFile {
+            path: key.display().to_string(),
+            passphrase: None,
+        },
     };
     let error = match SshSession::connect(&[], &endpoint, 80, 24, &test_config()) {
         Ok(_) => panic!("kunci publik tidak boleh dipakai untuk auth"),
@@ -597,4 +618,98 @@ fn free_port() -> u16 {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     port
+}
+
+/// A `ProxyCommand` (`nc`) must carry the SSH stream end to end.
+#[test]
+fn proxy_command_carries_the_session() {
+    let (port, _, _guard) = start_server();
+    let endpoint = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::Password("secret".into()),
+    };
+    let config = SshConfig {
+        proxy_command: Some("exec nc %h %p".to_owned()),
+        ..test_config()
+    };
+    let mut session = SshSession::connect(&[], &endpoint, 80, 24, &config).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+    session.write(b"through-proxy").unwrap();
+    assert!(wait_for(&mut session, "got=through-proxy").contains("got=through-proxy"));
+}
+
+/// `agent_forward: true` must send `auth-agent-req@openssh.com` on the shell channel.
+#[test]
+fn agent_forward_is_requested_on_the_shell_channel() {
+    let (port, store, _guard) = start_server();
+    let endpoint = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::Password("secret".into()),
+    };
+    let config = SshConfig {
+        agent_forward: true,
+        ..test_config()
+    };
+    let mut session = SshSession::connect(&[], &endpoint, 80, 24, &config).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+    assert!(
+        store.agent_forward_requested.load(Ordering::Relaxed),
+        "server tidak menerima agent_request"
+    );
+}
+
+/// An encrypted key authenticates when the passphrase is supplied, and fails without it.
+#[test]
+fn encrypted_key_needs_the_passphrase() {
+    let (port, _, _guard) = start_server();
+    let key =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/test_user_encrypted");
+    let endpoint = |passphrase: Option<&str>| Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::KeyFile {
+            path: key.display().to_string(),
+            passphrase: passphrase.map(str::to_owned),
+        },
+    };
+
+    // No passphrase: the loader explains why instead of silently failing auth.
+    let error = SshSession::connect(&[], &endpoint(None), 80, 24, &test_config())
+        .err()
+        .expect("kunci terenkripsi tanpa passphrase harus gagal");
+    let message = error.to_string();
+    assert!(message.contains("kunci privat"), "{message}");
+    assert!(message.contains("keyPassphrase"), "{message}");
+
+    // Wrong passphrase fails too; the right one connects.
+    assert!(SshSession::connect(&[], &endpoint(Some("salah")), 80, 24, &test_config()).is_err());
+    let mut session =
+        SshSession::connect(&[], &endpoint(Some("neoterm-pass")), 80, 24, &test_config()).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+}
+
+/// After a completed session, `session.reconnect()` re-opens the chain onto the same screen.
+#[test]
+fn reconnect_reopens_the_session() {
+    let (port, _, _guard) = start_server();
+    let endpoint = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+        user: "tester".into(),
+        auth: Auth::Password("secret".into()),
+    };
+    let mut session = SshSession::connect(&[], &endpoint, 80, 24, &test_config()).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+    session.write(b"first").unwrap();
+    assert!(wait_for(&mut session, "got=first").contains("got=first"));
+
+    session.reconnect(80, 24).unwrap();
+    assert!(wait_for(&mut session, "ready").contains("ready"));
+    session.write(b"second").unwrap();
+    assert!(wait_for(&mut session, "got=second").contains("got=second"));
 }

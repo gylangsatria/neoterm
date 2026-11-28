@@ -278,6 +278,13 @@ impl Screen {
         self.term.resize(TermSize::new(columns, screen_lines));
     }
 
+    /// Wipe the grid + scrollback back to a blank screen (used on reconnect).
+    pub fn reset(&mut self) {
+        // Exit alt-screen, reset attributes, clear screen + scrollback, home the cursor.
+        self.feed(b"\x1b[?1049l\x1b[0m\x1b[2J\x1b[3J\x1b[H");
+        self.clear_search();
+    }
+
     pub fn columns(&self) -> usize {
         self.columns
     }

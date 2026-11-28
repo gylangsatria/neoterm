@@ -126,6 +126,14 @@ pub enum L {
     PasswordHint,
     KeyFile,
     KeyFileHint,
+    KeyPassphrase,
+    KeyPassphraseHint,
+    ProxyCommand,
+    ProxyCommandHint,
+    AgentForward,
+    AgentForwardNote,
+    ReconnectDone,
+    ReconnectFailed,
     Label,
     SessionNameHint,
     SftpBrowse,
@@ -221,11 +229,36 @@ pub enum L {
     AppearanceDark,
     AppearanceHint,
     Open,
+    Transfers,
+    ClearFinished,
+    CancelTransfer,
+    CancelTransferTip,
+    PauseTransfer,
+    ResumeTransfer,
+    PhaseQueued,
+    PhaseRunning,
+    PhasePaused,
+    PhaseDone,
+    PhaseCancelled,
+    PhaseFailed,
+    QueuedUpload,
+    QueuedDownload,
+    Permissions,
+    PermissionsHint,
+    PermissionsInvalid,
+    PermissionsSet,
+    PermissionsFailed,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    RenamePane,
+    SplitNeedsShell,
+    SplitTooSmall,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 154] = [
+static EN_ID: [(&str, &str); 187] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -285,6 +318,14 @@ static EN_ID: [(&str, &str); 154] = [
     ("needs a master password to be stored", "butuh master password untuk disimpan"),
     ("Key file", "File kunci"),
     ("~/.ssh/id_ed25519 (optional)", "~/.ssh/id_ed25519 (opsional)"),
+    ("Key passphrase", "Passphrase kunci"),
+    ("only for an encrypted key (optional)", "hanya untuk kunci terenkripsi (opsional)"),
+    ("Proxy command", "Proxy command"),
+    ("nc %h %p (optional; %h/%p/%r)", "nc %h %p (opsional; %h/%p/%r)"),
+    ("Forward agent", "Teruskan agent"),
+    ("offer $SSH_AUTH_SOCK to the server", "tawarkan $SSH_AUTH_SOCK ke server"),
+    ("Session reconnected", "Sesi tersambung ulang"),
+    ("Reconnect failed", "Sambung ulang gagal"),
     ("Label", "Label"),
     ("session name", "nama sesi"),
     ("Browse remote files over SFTP", "Jelajahi file remote lewat SFTP"),
@@ -380,6 +421,31 @@ static EN_ID: [(&str, &str); 154] = [
     ("dark", "gelap"),
     ("colours follow the desktop theme; \"follow system\" reads the GNOME/KDE dark-mode setting", "warna mengikuti tema desktop; \"ikut sistem\" membaca setelan mode gelap GNOME/KDE"),
     ("Open", "Buka"),
+    ("Transfers", "Transfer"),
+    ("clear finished", "hapus yang selesai"),
+    ("cancel all", "batalkan semua"),
+    ("cancel queued transfers and stop the running one", "batalkan transfer antre dan hentikan yang sedang jalan"),
+    ("pause", "jeda"),
+    ("resume", "lanjutkan"),
+    ("queued", "antre"),
+    ("running", "jalan"),
+    ("paused", "dijeda"),
+    ("done", "selesai"),
+    ("cancelled", "dibatalkan"),
+    ("failed", "gagal"),
+    ("uploading {} to {}…", "mengunggah {} ke {}…"),
+    ("downloading {} to {}…", "mengunduh {} ke {}…"),
+    ("Permissions", "Izin"),
+    ("755 or rwxr-xr-x", "755 atau rwxr-xr-x"),
+    ("use 3-4 octal digits or rwxr-xr-x", "pakai 3-4 digit oktal atau rwxr-xr-x"),
+    ("permissions {} set on {}", "izin {} disetel pada {}"),
+    ("set permissions failed: {}", "gagal menyetel izin: {}"),
+    ("split right", "belah kanan"),
+    ("split down", "belah bawah"),
+    ("close pane", "tutup panel"),
+    ("Rename Pane", "Ubah Nama Panel"),
+    ("split needs a local shell tab (Ctrl+Shift+T)", "belah butuh tab shell lokal (Ctrl+Shift+T)"),
+    ("pane too small to split", "panel terlalu kecil untuk dibelah"),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -473,11 +539,14 @@ mod tests {
     #[test]
     fn every_key_indexes_its_own_row() {
         // `L` is a positional index into `EN_ID`; a mismatch swaps two dialogs' strings.
-        let count = L::Open as usize + 1;
+        let count = L::SplitTooSmall as usize + 1;
         assert_eq!(count, EN_ID.len(), "L dan EN_ID tidak sejajar");
         assert_eq!(t(Lang::En, L::Upload), "Upload");
         assert_eq!(t(Lang::En, L::Download), "Download");
-        assert_eq!(t(Lang::En, L::RemoteMenuTip), "right-click a file for download, rename or delete");
+        assert_eq!(
+            t(Lang::En, L::RemoteMenuTip),
+            "right-click a file for download, rename or delete"
+        );
         assert_eq!(t(Lang::Id, L::Open), "Buka");
     }
 }

@@ -3,6 +3,7 @@
 pub mod data;
 pub mod lang;
 pub mod menu;
+pub mod panes;
 pub mod pty;
 pub mod script;
 pub mod session;

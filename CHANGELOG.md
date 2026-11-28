@@ -3,6 +3,34 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [1.0.1] — 2026-11-28
+
+### Added
+
+- **SFTP pane: download/upload dialogs + right-click CRUD** — clicking a file
+  opens a download dialog whose folder comes from a native picker
+  (`rfd`, `Choose a folder…`); the upload dialog gained `Choose a file…`;
+  right-click a row for download / rename / delete, `＋` creates a folder.
+  `Sftp::create_dir` / `remove_dir` / `rename` back the new dialogs.
+- **Translated dialog strings with blanks** — `lang::fill` inserts values into
+  `{}` placeholders (filenames, paths, sizes), and a self-test keeps the `L` enum
+  and the translation table row-aligned.
+
+### Fixed
+
+- **Keyboard focus stayed in the terminal** — with nothing focused, egui turned
+  `Tab` into “focus the next widget”, so `Tab` walked into the toolbar and the
+  next `Space`/`Enter` pressed a button. The grid now claims the focus and blocks
+  `Tab`/arrows/`Escape` from moving it, while the keys still reach the PTY
+  (tab completion works).
+- **New Session / SFTP form typing was dropped** — the dialogs cloned their form
+  into a local and wrote it back only on submit, so keystrokes were discarded each
+  frame; the new-folder name field is now typeable, and a fresh dialog focuses its
+  first field.
+- **SFTP pane clipping** — the path header truncates and keeps `⟳`/`⬆` in
+  place (`egui::Sides`), the listing fills the pane instead of being capped at
+  240 px, and long names truncate with the full name on hover.
+
 ## [0.1.0] — 2026-11-28
 
 First usable release: milestones M0–M7 of [`rework/ROADMAP.md`](rework/ROADMAP.md).

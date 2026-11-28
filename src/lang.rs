@@ -181,11 +181,46 @@ pub enum L {
     ProfileMasterPassword,
     ProfileMasterHint,
     ProfileCreateFailed,
+    Upload,
+    UploadFile,
+    UploadRemoteFolder,
+    UploadTo,
+    UploadPathAbsolute,
+    Uploaded,
+    UploadFailed,
+    UploadTip,
+    UploadPathTip,
+    LocalPathHint,
+    LocalPathEmpty,
+    LocalPathMissing,
+    Download,
+    DownloadTo,
+    DownloadTip,
+    ChooseFolder,
+    ChooseFile,
+    LocalFolderHint,
+    DownloadFailed,
+    Rename,
+    RenameTo,
+    Renamed,
+    RenameFailed,
+    DeleteRemoteFile,
+    ConfirmDeleteRemote,
+    Deleted,
+    DeleteFailed,
+    NewFolder,
+    NewFolderHint,
+    FolderCreatedIn,
+    CreateFolderFailed,
+    RemotePathRequired,
+    RemoteNameInvalid,
+    RemoteMenuTip,
+    Open,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 114] = [
+static EN_ID: [(&str, &str); 149] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -300,6 +335,41 @@ static EN_ID: [(&str, &str); 114] = [
     ("Master password (optional)", "Master password (opsional)"),
     ("empty = no master password", "kosong = tanpa master password"),
     ("profile not created: ", "profil gagal dibuat: "),
+    ("Upload", "Unggah"),
+    ("Upload file", "Unggah file"),
+    ("ABSOLUTE remote folder", "folder remote ABSOLUT"),
+    ("Upload to {}", "Unggah ke {}"),
+    ("path must be absolute", "path harus absolut"),
+    ("uploaded {} to {} ({})", "berhasil unggah {} ke {} ({})"),
+    ("upload: {}", "unggah: {}"),
+    ("Upload a local file over SFTP", "Unggah file lokal lewat SFTP"),
+    ("Upload the file whose path is typed above", "Unggah file dengan path yang diketik di atas"),
+    ("local file path", "path file lokal"),
+    ("local file path is empty", "path file lokal masih kosong"),
+    ("local file not found: {}", "file lokal tidak ditemukan: {}"),
+    ("Download", "Unduh"),
+    ("Download to {}", "Unduh ke {}"),
+    ("Download the file to a local folder", "Unduh file ke folder lokal"),
+    ("Choose a folder…", "Pilih folder…"),
+    ("Choose a file…", "Pilih file…"),
+    ("local folder", "folder lokal"),
+    ("download failed: {}", "unduhan gagal: {}"),
+    ("Rename", "Ubah nama"),
+    ("Rename to", "Ubah nama menjadi"),
+    ("renamed {} to {}", "{} diubah namanya jadi {}"),
+    ("rename failed: {}", "gagal ubah nama: {}"),
+    ("Delete file", "Hapus file"),
+    ("delete this remote file?", "hapus file remote ini?"),
+    ("deleted {}", "{} dihapus"),
+    ("delete failed: {}", "gagal menghapus: {}"),
+    ("New folder", "Folder baru"),
+    ("new folder name", "nama folder baru"),
+    ("folder {} created in {}", "folder {} dibuat di {}"),
+    ("create folder failed: {}", "gagal membuat folder: {}"),
+    ("remote folder must not be empty", "folder remote tidak boleh kosong"),
+    ("name cannot contain /", "nama tidak boleh mengandung /"),
+    ("right-click a file for download, rename or delete", "klik kanan file untuk unduh, ubah nama, atau hapus"),
+    ("Open", "Buka"),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -318,6 +388,24 @@ pub fn t(lang: Lang, key: L) -> &'static str {
         Lang::En => en,
         Lang::Id => id,
     }
+}
+
+/// Fill a template's `{}` blanks in order; extra values are appended (never dropped).
+pub fn fill(lang: Lang, key: L, parts: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = t(lang, key);
+    for part in parts {
+        match rest.find("{}") {
+            Some(at) => {
+                out.push_str(&rest[..at]);
+                out.push_str(part);
+                rest = &rest[at + 2..];
+            }
+            None => out.push_str(part),
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -370,5 +458,16 @@ mod tests {
         );
         // Every row is at least a real, non-empty string.
         assert!(pairs(Lang::Id).all(|(_, tr)| !tr.is_empty()));
+    }
+
+    #[test]
+    fn every_key_indexes_its_own_row() {
+        // `L` is a positional index into `EN_ID`; a mismatch swaps two dialogs' strings.
+        let count = L::Open as usize + 1;
+        assert_eq!(count, EN_ID.len(), "L dan EN_ID tidak sejajar");
+        assert_eq!(t(Lang::En, L::Upload), "Upload");
+        assert_eq!(t(Lang::En, L::Download), "Download");
+        assert_eq!(t(Lang::En, L::RemoteMenuTip), "right-click a file for download, rename or delete");
+        assert_eq!(t(Lang::Id, L::Open), "Buka");
     }
 }

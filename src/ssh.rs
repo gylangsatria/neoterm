@@ -71,6 +71,11 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     expand_under(path, std::env::var_os("HOME"))
 }
 
+/// `~`-expanding path helper for callers outside this module (the GUI upload dialog).
+pub fn expand_home_path(path: &str) -> std::path::PathBuf {
+    expand_home(path)
+}
+
 /// Pure part of [`expand_home`], testable without the environment.
 fn expand_under(path: &str, home: Option<std::ffi::OsString>) -> std::path::PathBuf {
     let Some(home) = home else {

@@ -1,4 +1,4 @@
-//! M5: SFTP client (list/stat/upload/download/remove) + transfer queue.
+//! M5: SFTP client (list/stat/upload/download/remove/mkdir/rename) + transfer queue.
 
 use std::path::{Path, PathBuf};
 
@@ -106,6 +106,30 @@ impl Sftp {
             Ok(())
         })
     }
+
+    /// Create one remote folder (no `-p`: the parent must exist).
+    pub fn create_dir(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.runtime.block_on(async {
+            self.session.create_dir(path).await?;
+            Ok(())
+        })
+    }
+
+    /// Remove one remote folder (must be empty; no recursion).
+    pub fn remove_dir(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.runtime.block_on(async {
+            self.session.remove_dir(path).await?;
+            Ok(())
+        })
+    }
+
+    /// Rename/move a remote path.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.runtime.block_on(async {
+            self.session.rename(from, to).await?;
+            Ok(())
+        })
+    }
 }
 
 /// Join a POSIX remote path with a child name (`/` + `etc` -> `/etc`).
@@ -128,6 +152,15 @@ pub fn parent_of(path: &str) -> Option<String> {
         Some((parent, _)) => Some(parent.to_owned()),
         None => Some(".".to_owned()),
     }
+}
+
+/// Remote path for an upload: the local file's name, placed inside `folder`.
+pub fn upload_target(folder: &str, local: &std::path::Path) -> String {
+    let name = local
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "upload".to_owned());
+    crate::sftp::join(folder, &name)
 }
 
 /// Human-readable byte count for the remote pane (`1536` -> `1.5 KiB`).
@@ -196,6 +229,14 @@ mod tests {
         assert_eq!(parent_of(""), None);
         // A bare relative name has no slash, so its parent is the current directory.
         assert_eq!(parent_of("foo").as_deref(), Some("."));
+    }
+
+    #[test]
+    fn an_upload_keeps_the_local_file_name_in_the_remote_folder() {
+        let local = std::path::Path::new("/home/me/Downloads/backup.tar.gz");
+        assert_eq!(upload_target("/srv/data", local), "/srv/data/backup.tar.gz");
+        assert_eq!(upload_target("/", local), "/backup.tar.gz");
+        assert_eq!(upload_target(".", local), "./backup.tar.gz");
     }
 
     #[test]

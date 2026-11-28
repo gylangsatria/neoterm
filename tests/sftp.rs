@@ -218,6 +218,12 @@ impl russh_sftp::server::Handler for Fs {
         std::fs::rename(local(&oldpath), local(&newpath)).map_err(|_| StatusCode::Failure)?;
         Ok(ok(id))
     }
+
+    async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        // `remove_dir` refuses a non-empty folder, exactly like the real server.
+        std::fs::remove_dir(local(&path)).map_err(|_| StatusCode::Failure)?;
+        Ok(ok(id))
+    }
 }
 
 /// A success `Status` with the standard message.
@@ -314,6 +320,36 @@ fn sftp_upload_list_download_and_remove() {
     assert_eq!(client.stat("/copy.txt").unwrap().size, Some(10));
     client.remove("/copy.txt").unwrap();
     assert!(client.stat("/copy.txt").is_err());
+}
+
+#[test]
+fn sftp_mkdir_rename_and_rmdir() {
+    let (endpoint, _guard) = start_server();
+    let client = Sftp::connect(&endpoint, &config()).unwrap();
+
+    // New folder + rename it (used by the Remote pane's ＋ and right-click menu).
+    client.create_dir("/photos").unwrap();
+    assert!(client.stat("/photos").unwrap().is_dir());
+    client.rename("/photos", "/photos-2026").unwrap();
+    assert!(client.stat("/photos-2026").unwrap().is_dir());
+    assert!(client.stat("/photos").is_err(), "nama lama harus hilang");
+
+    // A file keeps its bytes across a rename.
+    std::fs::write(root_dir().join("dump.txt"), b"abcd").unwrap();
+    client.rename("/dump.txt", "/dump-old.txt").unwrap();
+    assert_eq!(client.stat("/dump-old.txt").unwrap().size, Some(4));
+
+    // rmdir only takes an empty folder; the file case still goes through `remove`.
+    client.remove_dir("/photos-2026").unwrap();
+    assert!(client.stat("/photos-2026").is_err());
+    assert!(client.create_dir("/full").is_ok());
+    std::fs::write(root_dir().join("full/keep.txt"), b"x").unwrap();
+    assert!(client.remove_dir("/full").is_err(), "folder tidak kosong = gagal");
+
+    // Cleanup so the shared temp root stays as the other tests expect it.
+    client.remove("/dump-old.txt").unwrap();
+    client.remove("/full/keep.txt").unwrap();
+    client.remove_dir("/full").unwrap();
 }
 
 #[test]

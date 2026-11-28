@@ -312,6 +312,8 @@ struct Tab {
     remote_entries: Vec<(String, bool, u64)>,
     remote_error: Option<String>,
     remote_loaded: bool,
+    /// Remote folder the upload dialog writes into.
+    remote_folder: String,
 }
 
 impl Tab {
@@ -327,6 +329,7 @@ impl Tab {
             remote_entries: Vec::new(),
             remote_error: None,
             remote_loaded: false,
+            remote_folder: ".".to_owned(),
         }
     }
 }
@@ -400,6 +403,20 @@ struct TermApp {
     password_form: Option<PasswordForm>,
     /// Saved passwords of the active profile, with plaintext for this run only.
     passwords: Vec<StoredPassword>,
+    /// SFTP native file dialog, filled by a worker thread (the call blocks).
+    picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
+    /// Where the last `Choose folder…` landed: the next folder dialog opens there.
+    last_local_dir: String,
+    /// Upload dialog (`Upload` button in the Remote pane); `None` = closed.
+    upload_form: Option<UploadForm>,
+    /// Download dialog: opened by clicking a file, or by its context menu.
+    download_form: Option<DownloadForm>,
+    /// Rename / delete / new-folder dialogs of the Remote pane.
+    rename_form: Option<RenameForm>,
+    delete_form: Option<DeleteForm>,
+    new_folder_form: Option<NewFolderForm>,
+    /// Remote entry whose context menu is open; keeps that row looking selected.
+    remote_menu: Option<String>,
     /// Tools -> Profile: profile list dialog + New Profile form.
     profiles_open: bool,
     profiles: Vec<String>,
@@ -476,6 +493,78 @@ struct ProfileForm {
     name: String,
     master: String,
     /// Field-level error, cleared when the name is edited.
+    error: Option<String>,
+}
+
+/// What the Remote-pane context menu (or a click) asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteAction {
+    /// Click, or `Open` in the menu: folder navigates, file downloads.
+    Open,
+    Download,
+    Rename,
+    Delete,
+}
+
+/// What one native file dialog was asked to pick (see [`TermApp::open_picker`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerKind {
+    /// Local file to upload.
+    UploadFile,
+    /// Local folder to download into.
+    DownloadFolder,
+}
+
+/// What a native dialog was picking for, and what came back (`None` = cancelled).
+struct PickerResult {
+    kind: PickerKind,
+    path: Option<std::path::PathBuf>,
+}
+
+/// Download dialog state: which remote file, and the local folder or file for it.
+#[derive(Clone)]
+struct DownloadForm {
+    /// Full remote path being downloaded.
+    remote: String,
+    /// Empty = use the default folder (`~/Downloads/neoterm`).
+    local: String,
+    error: Option<String>,
+}
+
+/// Rename dialog state: which remote entry, and the new name typed for it.
+#[derive(Clone)]
+struct RenameForm {
+    /// Full remote path being renamed.
+    path: String,
+    name: String,
+    error: Option<String>,
+    /// Grab the keyboard once, when the dialog opens (the row click left focus on the list).
+    focus: bool,
+}
+
+/// Delete confirmation for one remote entry (`dir` picks remove_dir over remove).
+#[derive(Clone)]
+struct DeleteForm {
+    path: String,
+    dir: bool,
+}
+
+/// "New folder" dialog for the Remote pane: folder name + the folder it lands in.
+#[derive(Clone)]
+struct NewFolderForm {
+    /// Parent remote folder.
+    parent: String,
+    name: String,
+    error: Option<String>,
+    /// Grab the keyboard once, when the dialog opens (the `＋` click left focus on the button).
+    focus: bool,
+}
+
+/// Upload dialog state: local file + the remote folder it is written into.
+#[derive(Default, Clone)]
+struct UploadForm {
+    local: String,
+    remote: String,
     error: Option<String>,
 }
 
@@ -2202,7 +2291,7 @@ impl TermApp {
         }
     }
 
-    /// Remote pane: parent button, listing, and download on click.
+    /// Remote pane: parent button, listing, context menu, and download on click.
     fn ui_remote(&mut self, ui: &mut egui::Ui) {
         if !self.has_remote() {
             ui.weak(self.tr(L::RemotePaneMissing));
@@ -2225,51 +2314,120 @@ impl TermApp {
                 navigate = crate::sftp::parent_of(&path);
             }
             let path = self.tabs[self.active].remote_path.clone();
-            ui.label(egui::RichText::new(short_path(&path)).strong())
-                .on_hover_text(&path);
-            if ui
-                .small_button("⟳")
-                .on_hover_text(t(lang, L::Refresh))
-                .clicked()
-            {
-                self.refresh_remote();
-            }
+            // Truncated + pinned to its own side: a deep path must not push the ⟳ button away.
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(short_path(&path)).strong())
+                            .truncate(),
+                    )
+                    .on_hover_text(&path);
+                },
+                |ui| {
+                    if ui
+                        .small_button("⟳")
+                        .on_hover_text(t(lang, L::Refresh))
+                        .clicked()
+                    {
+                        self.refresh_remote();
+                    }
+                    if ui
+                        .small_button("＋")
+                        .on_hover_text(t(lang, L::NewFolder))
+                        .clicked()
+                    {
+                        let parent = self.tabs[self.active].remote_path.clone();
+                        self.new_folder_form = Some(NewFolderForm {
+                            parent,
+                            name: String::new(),
+                            error: None,
+                            focus: true,
+                        });
+                    }
+                    if ui
+                        .small_button(format!("⬆ {}", t(lang, L::Upload)))
+                        .on_hover_text(t(lang, L::UploadTip))
+                        .clicked()
+                    {
+                        self.open_upload_form();
+                    }
+                },
+            );
         });
         if let Some(error) = &self.tabs[self.active].remote_error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
 
         let mut action = None;
+        // A context-menu pick (or a plain click) on one row: `(name, is_dir, action)`.
+        let mut menu_row = None;
         let entries = self.tabs[self.active].remote_entries.clone();
-        egui::ScrollArea::vertical()
-            .max_height(240.0)
-            .show(ui, |ui| {
-                for (name, is_dir, size) in &entries {
-                    let text = if *is_dir {
-                        format!("📁 {name}")
-                    } else {
-                        format!("📄 {name}  {}", human_size(*size))
-                    };
-                    if ui
-                        .selectable_label(false, text)
-                        .on_hover_text(name)
-                        .clicked()
-                    {
-                        action = Some((name.clone(), *is_dir));
-                    }
-                }
-                if entries.is_empty() {
-                    ui.weak(t(lang, L::RemoteListingEmpty));
-                }
-            });
-
         let root = self.tabs[self.active].remote_path.clone();
-        if let Some((name, is_dir)) = action {
+        let menu_open = self.remote_menu.clone();
+        // No height cap: the listing fills the pane, and long names truncate instead of wrapping.
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (name, is_dir, size) in &entries {
+                let text = if *is_dir {
+                    format!("📁 {name}")
+                } else {
+                    format!("📄 {name}  {}", human_size(*size))
+                };
+                let open = menu_open.as_deref() == Some(name.as_str());
+                let response = ui
+                    .add(egui::Button::selectable(open, text).truncate())
+                    .on_hover_text(name);
+                let mut picked = None;
+                // Right-click menu: the CRUD the remote pane needs (download included).
+                response.context_menu(|ui| {
+                    if !*is_dir && ui.button(format!("⬇ {}", t(lang, L::Download))).clicked() {
+                        picked = Some(RemoteAction::Download);
+                        ui.close();
+                    }
+                    if ui.button(format!("✏ {}", t(lang, L::Rename))).clicked() {
+                        picked = Some(RemoteAction::Rename);
+                        ui.close();
+                    }
+                    if ui.button(format!("🗑 {}", t(lang, L::Delete))).clicked() {
+                        picked = Some(RemoteAction::Delete);
+                        ui.close();
+                    }
+                });
+                if picked.is_none() && response.secondary_clicked() {
+                    menu_row = Some(name.clone());
+                }
+                if picked.is_none() && response.clicked() {
+                    picked = Some(RemoteAction::Open);
+                }
+                if let Some(picked) = picked {
+                    action = Some((name.clone(), *is_dir, picked));
+                }
+            }
+            if entries.is_empty() {
+                ui.weak(t(lang, L::RemoteListingEmpty));
+            }
+        });
+
+        if let Some(name) = menu_row {
+            self.remote_menu = Some(name);
+        }
+        if let Some((name, is_dir, picked)) = action {
+            self.remote_menu = None;
             let path = crate::sftp::join(&root, &name);
-            if is_dir {
-                navigate = Some(path);
-            } else {
-                self.download_remote(&path);
+            match picked {
+                RemoteAction::Open | RemoteAction::Download if is_dir => navigate = Some(path),
+                RemoteAction::Open | RemoteAction::Download => self.open_download_form(&path),
+                RemoteAction::Rename => {
+                    self.rename_form = Some(RenameForm {
+                        path,
+                        name,
+                        error: None,
+                        focus: true,
+                    });
+                }
+                RemoteAction::Delete => {
+                    self.delete_form = Some(DeleteForm { path, dir: is_dir });
+                }
             }
         }
         if let Some(target) = navigate {
@@ -2278,33 +2436,525 @@ impl TermApp {
         }
     }
 
-    /// Download one remote file into `~/Downloads/neoterm` (SFTP `get`).
-    fn download_remote(&mut self, remote: &str) {
-        let name = remote.rsplit('/').next().unwrap_or("download").to_owned();
-        let dir = std::env::var("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"));
-        let Ok(dir) = dir else {
-            self.show_status(self.tr(L::DownloadFailedNoHome));
+    /// Open the download dialog for one remote file, prefilled with its name.
+    fn open_download_form(&mut self, remote: &str) {
+        self.download_form = Some(DownloadForm {
+            remote: remote.to_owned(),
+            local: String::new(),
+            error: None,
+        });
+    }
+
+    /// Native file/folder dialog on a worker thread: `rfd` blocks its calling thread.
+    fn open_picker(&mut self, ctx: &egui::Context, kind: PickerKind, start: &str) {
+        if self.picker.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let start = start.to_owned();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if start.is_empty() {
+                dialog
+            } else {
+                dialog.set_directory(&start)
+            };
+            let path = match kind {
+                PickerKind::UploadFile => dialog.pick_file(),
+                PickerKind::DownloadFolder => dialog.pick_folder(),
+            };
+            let _ = sender.send(PickerResult { kind, path });
+        });
+        self.picker = Some(receiver);
+        ctx.request_repaint();
+    }
+
+    /// Poll the worker dialog; called every frame while one is open.
+    fn poll_picker(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.picker.as_ref() else {
             return;
         };
+        match receiver.try_recv() {
+            Ok(PickerResult { kind, path }) => {
+                self.picker = None;
+                if let Some(picked) = path {
+                    let text = picked.to_string_lossy().into_owned();
+                    let upload_file = kind == PickerKind::UploadFile;
+                    if let Some(form) = self.upload_form.as_mut()
+                        && upload_file
+                    {
+                        form.local = text.clone();
+                        form.error = None;
+                    }
+                    if let Some(form) = self.download_form.as_mut()
+                        && !upload_file
+                    {
+                        // The dialog expects a local file: the folder dialog picks the folder.
+                        let name = form
+                            .remote
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("download")
+                            .to_owned();
+                        form.local = crate::sftp::join(&text, &name);
+                        form.error = None;
+                    }
+                    if let Some(parent) = picked.parent() {
+                        self.last_local_dir = parent.to_string_lossy().into_owned();
+                    }
+                }
+                ctx.request_repaint();
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picker = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
+        }
+    }
+
+    /// Open the upload dialog, prefilled with the folder the pane is showing.
+    fn open_upload_form(&mut self) {
+        let remote = self.tabs[self.active].remote_path.clone();
+        self.upload_form = Some(UploadForm {
+            local: String::new(),
+            remote,
+            error: None,
+        });
+    }
+
+    /// Upload `local` into the tab's `remote_folder` (SFTP `put`).
+    fn upload_file(&mut self, local: &std::path::Path) {
+        let folder = self.tabs[self.active].remote_folder.clone();
+        let remote = crate::sftp::upload_target(&folder, local);
+        let name = remote.rsplit('/').next().unwrap_or("upload").to_owned();
         let result = match self.tabs[self.active].remote.as_ref() {
-            Some(client) => client.download(remote, &dir.join(&name)),
+            Some(client) => client.upload(local, &remote),
             None => return,
         };
         match result {
             Ok(report) => {
-                let message = self
-                    .tr(L::Downloaded)
-                    .replace("{}", &name)
-                    .replacen("{}", &human_size(report.bytes), 1)
-                    .replacen("{}", &dir.display().to_string(), 1);
-                self.show_status(message.as_str());
+                let shown = short_path(&folder);
+                let size = human_size(report.bytes);
+                let message = crate::lang::fill(self.lang, L::Uploaded, &[&name, &shown, &size]);
+                self.show_status(&message);
+                self.refresh_remote();
             }
             Err(error) => {
-                let message = format!("{name}: {error}");
-                self.show_status(message.as_str());
+                let detail = format!("{name}: {error}");
+                let message = crate::lang::fill(self.lang, L::UploadFailed, &[&detail]);
+                self.show_status(&message);
             }
         }
+    }
+
+    /// Upload dialog: type a local path or paste one, then write it into the remote folder.
+    fn upload_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut form) = self.upload_form.clone() else {
+            return;
+        };
+        let mut submit = false;
+        egui::Window::new(t(lang, L::UploadFile))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(t(lang, L::UploadTo).replace("{}", &short_path(&form.remote)))
+                        .on_hover_text(&form.remote);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.remote)
+                            .hint_text(t(lang, L::UploadRemoteFolder))
+                            .desired_width(240.0),
+                    )
+                    .on_hover_text(t(lang, L::UploadPathTip));
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.local)
+                            .hint_text(t(lang, L::LocalPathHint))
+                            .desired_width(360.0),
+                    );
+                    // Native GTK dialog; the plain text field stays for scripts/Paste.
+                    if ui.small_button(t(lang, L::ChooseFile)).clicked() {
+                        let start = self.last_local_dir.clone();
+                        self.open_picker(ctx, PickerKind::UploadFile, &start);
+                    }
+                    if ui.small_button(t(lang, L::Paste)).clicked() {
+                        form.local = clipboard_read(false).trim().to_owned();
+                    }
+                });
+                ui.small(t(lang, L::UploadTip));
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            form.error = None;
+                            form.local.clear();
+                            self.upload_form = None;
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.upload_form = None;
+                    return;
+                }
+                if submit {
+                    let local = form.local.trim().to_owned();
+                    let path = crate::ssh::expand_home_path(&local);
+                    if local.is_empty() {
+                        form.error = Some(t(lang, L::LocalPathEmpty).to_owned());
+                    } else if !path.is_file() {
+                        form.error = Some(t(lang, L::LocalPathMissing).replace("{}", &local));
+                    } else if !form.remote.trim().starts_with('/') && form.remote.trim() != "." {
+                        form.error = Some(t(lang, L::UploadPathAbsolute).to_owned());
+                    } else {
+                        self.tabs[self.active].remote_folder = form.remote.trim().to_owned();
+                        self.upload_form = None;
+                        self.upload_file(&path);
+                        return;
+                    }
+                }
+                // Keep what was typed: `form` is a clone, so the next frame starts from it.
+                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                if self.upload_form.is_some() {
+                    self.upload_form = Some(form);
+                }
+            });
+    }
+
+    /// Where a download goes when the dialog's folder field is left empty.
+    fn default_download_dir() -> Option<std::path::PathBuf> {
+        std::env::var("HOME")
+            .ok()
+            .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"))
+    }
+
+    /// Download `remote` to a local path (SFTP `get`).
+    fn download_file(&mut self, remote: &str, local: &std::path::Path) {
+        let name = remote.rsplit('/').next().unwrap_or("download").to_owned();
+        let result = match self.tabs[self.active].remote.as_ref() {
+            Some(client) => client.download(remote, local),
+            None => return,
+        };
+        let shown = short_path(&local.to_string_lossy());
+        let message = match result {
+            Ok(report) => crate::lang::fill(
+                self.lang,
+                L::Downloaded,
+                &[&name, &human_size(report.bytes), &shown],
+            ),
+            Err(error) => crate::lang::fill(self.lang, L::DownloadFailed, &[&error.to_string()]),
+        };
+        self.show_status(&message);
+    }
+
+    /// Download dialog: pick a local folder (or an exact file name), then `get`.
+    fn download_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut form) = self.download_form.clone() else {
+            return;
+        };
+        let name = form
+            .remote
+            .rsplit('/')
+            .next()
+            .unwrap_or("download")
+            .to_owned();
+        let mut submit = false;
+        egui::Window::new(t(lang, L::Download))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(540.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(t(lang, L::DownloadTo).replace("{}", &short_path(&form.remote)))
+                    .on_hover_text(&form.remote);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.local)
+                            .hint_text(t(lang, L::LocalFolderHint))
+                            .desired_width(320.0),
+                    );
+                    // Native GTK folder dialog; the text field stays usable without a pointer.
+                    if ui.small_button(t(lang, L::ChooseFolder)).clicked() {
+                        let start = if form.local.trim().is_empty() {
+                            self.last_local_dir.clone()
+                        } else {
+                            form.local.trim().to_owned()
+                        };
+                        self.open_picker(ctx, PickerKind::DownloadFolder, &start);
+                    }
+                    if ui.small_button(t(lang, L::Paste)).clicked() {
+                        form.local = clipboard_read(false).trim().to_owned();
+                    }
+                });
+                ui.small(t(lang, L::DownloadTip));
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Download)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.download_form = None;
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.download_form = None;
+                    return;
+                }
+                if submit {
+                    let picked = if form.local.trim().is_empty() {
+                        Self::default_download_dir()
+                    } else {
+                        Some(crate::ssh::expand_home_path(form.local.trim()))
+                    };
+                    let Some(picked) = picked else {
+                        form.error = Some(t(lang, L::DownloadFailedNoHome).to_owned());
+                        self.download_form = Some(form);
+                        return;
+                    };
+                    // A folder gets the remote name appended; a path with a name is used as is.
+                    let target = if picked.is_dir() {
+                        picked.join(&name)
+                    } else {
+                        picked
+                    };
+                    self.download_form = None;
+                    self.download_file(&form.remote, &target);
+                    return;
+                }
+                // Same clone write-back as the upload dialog: keep the typing, never reopen on Cancel.
+                if self.download_form.is_some() {
+                    self.download_form = Some(form);
+                }
+            });
+    }
+
+    /// Rename dialog: one new name inside the same remote folder.
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut form) = self.rename_form.clone() else {
+            return;
+        };
+        let parent = crate::sftp::parent_of(&form.path).unwrap_or_else(|| ".".to_owned());
+        let mut submit = false;
+        egui::Window::new(t(lang, L::Rename))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut form.name).hint_text(t(lang, L::RenameTo)),
+                );
+                // Grab the keyboard once (the row click left focus on the list, not the field).
+                if form.focus {
+                    field.request_focus();
+                    form.focus = false;
+                }
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.rename_form = None;
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.rename_form = None;
+                    return;
+                }
+                if submit {
+                    let name = form.name.trim().to_owned();
+                    if name.is_empty() || name.contains('/') {
+                        form.error = Some(t(lang, L::RemoteNameInvalid).to_owned());
+                    } else {
+                        let to = crate::sftp::join(&parent, &name);
+                        let result = match self.tabs[self.active].remote.as_ref() {
+                            Some(client) => client.rename(&form.path, &to),
+                            None => return,
+                        };
+                        let message = match result {
+                            Ok(()) => {
+                                let from = short_path(&form.path);
+                                crate::lang::fill(self.lang, L::Renamed, &[&from, &name])
+                            }
+                            Err(error) => {
+                                crate::lang::fill(self.lang, L::RenameFailed, &[&error.to_string()])
+                            }
+                        };
+                        self.show_status(&message);
+                        self.rename_form = None;
+                        self.refresh_remote();
+                        return;
+                    }
+                }
+                // Keep what was typed: `form` is a clone, so the next frame starts from it.
+                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                if self.rename_form.is_some() {
+                    self.rename_form = Some(form);
+                }
+            });
+    }
+
+    /// Delete dialog: confirm, then `remove` on the remote path.
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(form) = self.delete_form.clone() else {
+            return;
+        };
+        let mut submit = false;
+        egui::Window::new(t(lang, L::DeleteRemoteFile))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    format!(
+                        "{}: {}",
+                        short_path(&form.path),
+                        t(lang, L::ConfirmDeleteRemote)
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button(t(lang, L::Delete)).clicked() {
+                        submit = true;
+                    }
+                    if ui.button(t(lang, L::Cancel)).clicked() {
+                        self.delete_form = None;
+                    }
+                });
+            });
+        if submit {
+            let path = form.path.clone();
+            let dir = form.dir;
+            let result = match self.tabs[self.active].remote.as_ref() {
+                // A non-empty folder is refused by the server (`rmdir` semantics, no recursion).
+                Some(client) if dir => client.remove_dir(&path),
+                Some(client) => client.remove(&path),
+                None => return,
+            };
+            let shown = short_path(&form.path);
+            let message = match result {
+                Ok(()) => crate::lang::fill(self.lang, L::Deleted, &[&shown]),
+                Err(error) => crate::lang::fill(self.lang, L::DeleteFailed, &[&error.to_string()]),
+            };
+            self.show_status(&message);
+            self.delete_form = None;
+            self.refresh_remote();
+        }
+    }
+
+    /// New-folder dialog: one name created inside the folder the pane shows.
+    fn new_folder_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some(mut form) = self.new_folder_form.clone() else {
+            return;
+        };
+        let mut submit = false;
+        egui::Window::new(t(lang, L::NewFolder))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(t(lang, L::UploadTo).replace("{}", &short_path(&form.parent)))
+                    .on_hover_text(&form.parent);
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut form.name)
+                        .hint_text(t(lang, L::NewFolderHint))
+                        .desired_width(260.0),
+                );
+                // Focus the field once: `＋` was clicked with the pointer, so the keyboard would
+                // otherwise stay on the button (`egui` only types into a focused widget).
+                if form.focus {
+                    field.request_focus();
+                    form.focus = false;
+                }
+                if let Some(error) = &form.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.new_folder_form = None;
+                        }
+                    });
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.new_folder_form = None;
+                    return;
+                }
+                if submit {
+                    let name = form.name.trim().to_owned();
+                    if form.parent.trim().is_empty() {
+                        form.error = Some(t(lang, L::RemotePathRequired).to_owned());
+                    } else if name.is_empty() || name.contains('/') {
+                        form.error = Some(t(lang, L::RemoteNameInvalid).to_owned());
+                    } else {
+                        let path = crate::sftp::join(form.parent.trim(), &name);
+                        let result = match self.tabs[self.active].remote.as_ref() {
+                            Some(client) => client.create_dir(&path),
+                            None => return,
+                        };
+                        let message = match result {
+                            Ok(()) => {
+                                let parent = short_path(&form.parent);
+                                crate::lang::fill(self.lang, L::FolderCreatedIn, &[&name, &parent])
+                            }
+                            Err(error) => crate::lang::fill(
+                                self.lang,
+                                L::CreateFolderFailed,
+                                &[&error.to_string()],
+                            ),
+                        };
+                        self.show_status(&message);
+                        self.new_folder_form = None;
+                        self.refresh_remote();
+                        return;
+                    }
+                }
+                // Keep what was typed: `form` is a clone, so the next frame starts from it.
+                // `is_some` keeps Cancel (which cleared the form) from reopening the dialog.
+                if self.new_folder_form.is_some() {
+                    self.new_folder_form = Some(form);
+                }
+            });
     }
 
     fn ui_history(&mut self, ui: &mut egui::Ui) {
@@ -2885,6 +3535,25 @@ impl Settings {
 }
 
 impl TermApp {
+    /// True while a dialog owns the keyboard; the terminal then sends nothing to the PTY.
+    fn dialog_open(&self) -> bool {
+        self.find_open
+            || self.palette_open
+            || self.session_form.is_some()
+            || self.about_open
+            || self.settings_open
+            || self.passwords_open
+            || self.password_form.is_some()
+            || self.profiles_open
+            || self.upload_form.is_some()
+            || self.download_form.is_some()
+            || self.rename_form.is_some()
+            || self.delete_form.is_some()
+            || self.new_folder_form.is_some()
+            || self.picker.is_some()
+            || self.pending_paste.is_some()
+    }
+
     /// See `run`: the spawn/CLI options are passed straight through from the CLI.
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -3025,6 +3694,14 @@ impl TermApp {
                 .is_ok()
                 .then(PasswordForm::default),
             passwords: Vec::new(),
+            upload_form: None,
+            picker: None,
+            last_local_dir: std::env::var("HOME").unwrap_or_default(),
+            download_form: None,
+            rename_form: None,
+            delete_form: None,
+            new_folder_form: None,
+            remote_menu: None,
             profiles_open: false,
             profiles: Vec::new(),
             confirm_delete: None,
@@ -3207,7 +3884,9 @@ impl eframe::App for TermApp {
         }
 
         self.snapshot(ctx);
-
+        if self.picker.is_some() {
+            self.poll_picker(ctx);
+        }
         // Our zoom is authoritative: egui's own Ctrl +/- handling would fight the saved value.
         ctx.set_zoom_factor(self.zoom);
 
@@ -3326,15 +4005,7 @@ impl eframe::App for TermApp {
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
         // An open dialog owns the keyboard, not the PTY behind it.
-        let dialog_open = self.find_open
-            || self.palette_open
-            || self.session_form.is_some()
-            || self.about_open
-            || self.settings_open
-            || self.passwords_open
-            || self.password_form.is_some()
-            || self.profiles_open
-            || self.pending_paste.is_some();
+        let dialog_open = self.dialog_open();
         // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
         let ask = self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN);
         let (input, copy, confirm) = if dialog_open {
@@ -3377,6 +4048,11 @@ impl eframe::App for TermApp {
         self.profiles_dialog(ctx);
         self.settings_dialog(ctx);
         self.paste_dialog(ctx);
+        self.upload_dialog(ctx);
+        self.download_dialog(ctx);
+        self.rename_dialog(ctx);
+        self.delete_dialog(ctx);
+        self.new_folder_dialog(ctx);
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
@@ -3413,6 +4089,35 @@ impl eframe::App for TermApp {
 }
 
 impl TermApp {
+    /// Keep the keyboard on the terminal grid, every frame (called from `pointer`).
+    ///
+    /// With no focused widget, egui turns a `Tab` into "focus the next widget"
+    /// ([`FocusDirection::Next`] in `Memory::begin_pass`): the focus walks into the toolbar and the
+    /// following `Space`/`Enter` presses a button there. With the grid focused, terminal keys never
+    /// reach a widget: `Tab`/arrows only move the focus when the focused widget's
+    /// [`egui::EventFilter`] allows it (`false` = the widget keeps the key). The events themselves
+    /// stay in the input, so `encode_all` still sends them to the PTY.
+    ///
+    /// Idempotent, so it also recovers after egui cleared the focus (e.g. `Escape` or the
+    /// dead-man's-switch when a dialog closed).
+    fn claim_terminal_focus(&self, ui: &egui::Ui, grid: egui::Id) {
+        if self.dialog_open() {
+            return;
+        }
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                grid,
+                egui::EventFilter {
+                    tab: false,
+                    horizontal_arrows: false,
+                    vertical_arrows: false,
+                    escape: false,
+                },
+            );
+            memory.request_focus(grid);
+        });
+    }
+
     fn paint(&self, ui: &egui::Ui, area: Rect, grid: Rect, cell_w: f32, cell_h: f32) {
         let rect = grid;
         let painter = ui.painter();
@@ -3683,6 +4388,8 @@ impl TermApp {
         }
 
         let response = ui.interact(grid, ui.id().with("grid"), egui::Sense::click_and_drag());
+        // The terminal owns the keyboard.
+        self.claim_terminal_focus(ui, response.id);
         let (columns, rows) = {
             let screen = self.screen();
             (screen.columns(), screen.screen_lines())

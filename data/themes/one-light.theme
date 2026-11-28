@@ -1,0 +1,18 @@
+// Atom One Light: editor #fafafa, chrome #eaeaeb, accent #4078f2 (one-light-ui).
+{
+  "name": "one-light",
+  "style": {
+    "background": "#fafafa",
+    "foreground": "#383a42",
+    "cursor": "#526fff",
+    "selection": "#d0dffc"
+  },
+  "ui": {
+    "panel": "#eaeaeb",
+    "accent": "#4078f2"
+  },
+  "ansi": [
+    "#383a42", "#e45649", "#50a14f", "#c18401", "#4078f2", "#a626a4", "#0184bc", "#a0a1a7",
+    "#696c77", "#e45649", "#50a14f", "#c18401", "#4078f2", "#a626a4", "#0184bc", "#ffffff"
+  ]
+}

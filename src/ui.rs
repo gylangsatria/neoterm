@@ -158,8 +158,12 @@ struct Palette {
     ansi: [Color32; 16],
     /// Blend direction for the chrome: `true` mixes the bg toward the fg (dark).
     dark: bool,
-    /// Desktop accent (`org.gnome.desktop.interface accent-color`, GNOME 47+); overrides the theme selection when set.
+    /// Desktop accent (`org.gnome.desktop.interface accent-color`, GNOME 47+); fallback when the theme sets none.
     accent: Option<Color32>,
+    /// Theme chrome override (`ui.panel`); `None` blends the terminal bg instead.
+    panel: Option<Color32>,
+    /// Theme accent (`ui.accent`); wins over the desktop accent.
+    theme_accent: Option<Color32>,
 }
 
 impl Palette {
@@ -167,18 +171,28 @@ impl Palette {
     fn from_theme(theme: &Theme, appearance: Appearance) -> Self {
         let base = Self::default();
         let ansi = crate::theme::ansi32(theme);
+        let bg = crate::theme::color32(&theme.style.background);
         Self {
             fg: crate::theme::color32(&theme.style.foreground),
-            bg: crate::theme::color32(&theme.style.background),
+            bg,
             cursor: crate::theme::color32(&theme.style.cursor),
             ansi: std::array::from_fn(|index| ansi[index].unwrap_or(base.ansi[index])),
-            dark: appearance.is_dark(),
+            // A pinned appearance wins; otherwise the theme background decides (light themes on a dark desktop).
+            dark: match appearance {
+                Appearance::System => (bg.r() as u16 + bg.g() as u16 + bg.b() as u16) < 0x180,
+                other => other.is_dark(),
+            },
             accent: desktop_accent(),
+            panel: theme.ui.panel.as_deref().map(crate::theme::color32),
+            theme_accent: theme.ui.accent.as_deref().map(crate::theme::color32),
         }
     }
 
-    /// Panel/toolbar background: the terminal bg nudged slightly toward the fg.
+    /// Panel/toolbar background: the theme's `ui.panel`, else the terminal bg nudged toward the fg.
     fn chrome(&self) -> Color32 {
+        if let Some(panel) = self.panel {
+            return panel;
+        }
         let toward = if self.dark { self.fg } else { Color32::BLACK };
         blend(self.bg, toward, 0.06)
     }
@@ -186,7 +200,7 @@ impl Palette {
     /// Scrollbar thumb / stronger chrome accents.
     fn chrome_strong(&self) -> Color32 {
         let toward = if self.dark { self.fg } else { Color32::BLACK };
-        blend(self.bg, toward, 0.35)
+        blend(self.chrome(), toward, 0.35)
     }
 }
 
@@ -204,6 +218,8 @@ impl Default for Palette {
             ansi: ANSI.map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)),
             dark: true,
             accent: None,
+            panel: None,
+            theme_accent: None,
         }
     }
 }
@@ -766,12 +782,11 @@ fn apply_visuals(ctx: &egui::Context, theme: &Theme, palette: &Palette) {
     visuals.window_stroke = Stroke::new(1.0, blend(bg, palette.fg, 0.15));
     visuals.extreme_bg_color = blend(bg, toward, 0.2);
     visuals.faint_bg_color = blend(bg, palette.fg, 0.05);
-    // The desktop accent (GNOME/elementary) wins over the theme's own selection color.
-    visuals.selection.bg_fill = palette
-        .accent
-        .map_or_else(|| crate::theme::color32(&theme.style.selection), |accent| {
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 0x66)
-        });
+    // The theme's `ui.accent` wins, then the desktop accent, then the theme selection color.
+    visuals.selection.bg_fill = match palette.theme_accent.or(palette.accent) {
+        Some(accent) => Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 0x66),
+        None => crate::theme::color32(&theme.style.selection),
+    };
     visuals.hyperlink_color = crate::theme::color32(&theme.style.cursor);
 
     ctx.set_visuals(visuals);
@@ -1421,6 +1436,8 @@ impl TermApp {
                     self.palette = Palette::from_theme(&theme, self.settings.appearance);
                     self.theme = theme;
                     apply_visuals(ctx, &self.theme, &self.palette);
+                    self.settings.theme = name;
+                    let _ = self.settings.write(&self.profile);
                 }
                 Err(error) => {
                     self.status_line = error;
@@ -3875,6 +3892,8 @@ pub struct Settings {
     lang: Lang,
     /// Chrome light/dark; `application.appearance` (`system` / `light` / `dark`).
     appearance: Appearance,
+    /// Theme name; `application.theme`, restored at startup.
+    theme: String,
     /// Shortcut per toggle, stored as text under `keymaps.<option key>`.
     bindings: BTreeMap<Toggle, String>,
 }
@@ -4081,6 +4100,14 @@ impl Settings {
             },
             bindings,
             appearance: Appearance::from_id(&text("application.appearance")),
+            theme: {
+                let name = text("application.theme");
+                if name.trim().is_empty() {
+                    crate::theme::DEFAULT.to_owned()
+                } else {
+                    name
+                }
+            },
         }
     }
 
@@ -4139,6 +4166,7 @@ impl Settings {
                 "application.appearance",
                 serde_json::json!(self.appearance.id()),
             ),
+            ("application.theme", serde_json::json!(self.theme)),
         ] {
             config.insert(key.to_owned(), value);
         }
@@ -4214,21 +4242,17 @@ impl TermApp {
         lang: Option<Lang>,
         cc: &eframe::CreationContext<'_>,
     ) -> Self {
-        // Theme: `NEOTERM_THEME=<name>` picks `<data root>/themes/<name>.theme`.
-        let theme = match std::env::var("NEOTERM_THEME") {
-            Ok(name) => Theme::load(&name).unwrap_or_else(|error| {
-                eprintln!("neoterm: {error}; pakai tema terbundel");
-                Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
-            }),
-            Err(_) => {
-                Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
-            }
-        };
         let profile = Profile::open(crate::session::store::active_name());
         // Re-read the settings; `NEOTERM_SETTINGS=1` also opens the dialog at startup (snapshots).
         let open_settings = std::env::var("NEOTERM_SETTINGS").is_ok()
             || shell.as_ref().is_some_and(|shell| shell.open_settings);
         let mut settings = shell.map_or_else(|| Settings::read(&profile), |shell| shell.settings);
+        // Theme: `NEOTERM_THEME` wins for one run, else the saved `application.theme`.
+        let name = std::env::var("NEOTERM_THEME").unwrap_or_else(|_| settings.theme.clone());
+        let theme = Theme::load(&name).unwrap_or_else(|error| {
+            eprintln!("neoterm: {error}; pakai tema terbundel");
+            Theme::bundled().unwrap_or_else(|error| panic!("tema terbundel rusak: {error}"))
+        });
         // `--lang` overrides the profile for this run only (never written back).
         if let Some(lang) = lang {
             settings.set_lang(lang);

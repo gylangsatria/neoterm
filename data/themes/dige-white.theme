@@ -1,0 +1,16 @@
+// Own theme (not a WindTerm asset), light counterpart to `dige-black`.
+// Deliberately mid-grey (not near-white) so it reads apart from Atom One Light.
+{
+  "name": "dige-white",
+  "style": {
+    "background": "#e4e4e7",
+    "foreground": "#1c1c1c",
+    "cursor": "#1c1c1c",
+    "selection": "#5c7cc860"
+  },
+  // terminal.ansiBlack … terminal.ansiBrightWhite (xterm defaults; `white` darkened to read on a light bg).
+  "ansi": [
+    "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#9a9aa0",
+    "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"
+  ]
+}

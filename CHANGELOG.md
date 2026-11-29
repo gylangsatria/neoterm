@@ -3,7 +3,7 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
-## [1.0.2] — 2026-11-29
+## [0.3.0] — 2026-11-29
 
 ### Added
 
@@ -27,8 +27,16 @@ Versioning follows [SemVer](https://semver.org/).
   `Ctrl+Shift+X` (close pane). Splitting opens a second local shell in the active
   pane's `cwd`; drag the 4 px gutter to resize; `NEOTERM_SPLIT=right|down|left|up`
   splits at startup (layout snapshots).
+- **Explorer CRUD** — the sidebar Explorer lists the shell's `cwd` and now creates,
+  renames and deletes local entries: `＋` makes a folder, the file icon makes an
+  empty file, and right-clicking a row offers Rename / Delete. Local operations run
+  through `std::fs`, so the existing Remote-pane dialogs gained a `local` toggle
+  instead of a second copy.
+- **Ctrl+wheel zoom** — the wheel over the grid scales the whole window when Ctrl is
+  held (same step and `text.zoomFactor` as `Ctrl`+`+`/`Ctrl`+`-`); the plain wheel
+  still scrolls the grid.
 
-## [1.0.1] — 2026-11-28
+## [0.2.0] — 2026-11-28
 
 ### Added
 

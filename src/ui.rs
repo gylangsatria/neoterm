@@ -8,9 +8,7 @@ use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
-use eframe::egui::{
-    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
 
 use crate::data::Registry;
 use crate::lang::{L, Lang, t};
@@ -274,8 +272,10 @@ impl Appearance {
 
 /// Desktop dark-mode preference (GNOME `gsettings`, then KDE `kreadconfig`); `None` if no tool answers.
 fn desktop_is_dark() -> Option<bool> {
-    if let Some(value) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"])
-    {
+    if let Some(value) = shell_get(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+    ) {
         let value = value.to_ascii_lowercase();
         if value.contains("dark") {
             return Some(true);
@@ -285,7 +285,10 @@ fn desktop_is_dark() -> Option<bool> {
         }
     }
     // GTK3 has no `color-scheme`; its `gtk-theme` ends in `-dark` (GNOME, Mint, Cinnamon).
-    if let Some(value) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+    if let Some(value) = shell_get(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+    ) {
         return Some(value.contains("dark"));
     }
     for tool in ["kreadconfig6", "kreadconfig5"] {
@@ -298,7 +301,10 @@ fn desktop_is_dark() -> Option<bool> {
 
 /// KDE `kdeglobals` `[General]` value via `kreadconfig`, lowercased.
 fn kde_config(tool: &str, key: &str) -> Option<String> {
-    shell_get(tool, &["--file", "kdeglobals", "--group", "General", "--key", key])
+    shell_get(
+        tool,
+        &["--file", "kdeglobals", "--group", "General", "--key", key],
+    )
 }
 
 /// The desktop's dark-mode setting, defaulting to dark when nothing answers.
@@ -308,16 +314,31 @@ fn system_is_dark() -> bool {
 
 /// Desktop accent: GNOME `accent-color`, the elementary theme name, or KDE `kdeglobals` `AccentColor`.
 fn desktop_accent() -> Option<Color32> {
-    if let Some(name) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "accent-color"])
-        && let Some(color) = gnome_accent(&name)
+    if let Some(name) = shell_get(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "accent-color"],
+    ) && let Some(color) = gnome_accent(&name)
     {
         return Some(color);
     }
-    if let Some(theme) = shell_get("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"])
-        && let Some(color) = ["blueberry", "bubblegum", "grape", "strawberry", "cocoa", "orange", "banana", "lime", "mint", "slate"]
-            .iter()
-            .find(|name| theme.contains(*name))
-            .and_then(|name| elementary_accent(name))
+    if let Some(theme) = shell_get(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+    ) && let Some(color) = [
+        "blueberry",
+        "bubblegum",
+        "grape",
+        "strawberry",
+        "cocoa",
+        "orange",
+        "banana",
+        "lime",
+        "mint",
+        "slate",
+    ]
+    .iter()
+    .find(|name| theme.contains(*name))
+    .and_then(|name| elementary_accent(name))
     {
         return Some(color);
     }
@@ -385,11 +406,18 @@ fn elementary_accent(name: &str) -> Option<Color32> {
 
 /// Run a desktop setting tool and return the trimmed, lowercased stdout.
 fn shell_get(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_ascii_lowercase())
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .to_ascii_lowercase(),
+    )
 }
 
 /// The desktop's monospace family (GNOME/KDE), used when `text.fontFamily1` is empty.
@@ -408,7 +436,12 @@ fn system_mono_family() -> String {
     for tool in ["kreadconfig6", "kreadconfig5"] {
         // KDE format: "Roboto Mono,10,-1,5,50,..." -> family before the first comma.
         if let Some(value) = kde_config(tool, "fixed") {
-            return value.split(',').next().unwrap_or_default().trim().to_owned();
+            return value
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
         }
     }
     String::new()
@@ -594,12 +627,7 @@ impl Icon {
                 painter.line_segment([v(-0.6, -0.45), v(0.6, -0.45)], stroke);
                 painter.line_segment([v(-0.2, -0.7), v(0.2, -0.7)], stroke);
                 painter.line(
-                    vec![
-                        v(-0.4, -0.45),
-                        v(-0.32, 0.65),
-                        v(0.32, 0.65),
-                        v(0.4, -0.45),
-                    ],
+                    vec![v(-0.4, -0.45), v(-0.32, 0.65), v(0.32, 0.65), v(0.4, -0.45)],
                     stroke,
                 );
             }
@@ -662,12 +690,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, size: f32) -> egui
 }
 
 /// `icon_button` honoring an `enabled` flag (greyed out and click-proof when false).
-fn icon_button_enabled(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    enabled: bool,
-    size: f32,
-) -> egui::Response {
+fn icon_button_enabled(ui: &mut egui::Ui, icon: Icon, enabled: bool, size: f32) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| icon_button(ui, icon, false, size))
         .inner
 }
@@ -780,7 +803,11 @@ fn window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let icon = if maximized { Icon::Restore } else { Icon::Maximize };
+    let icon = if maximized {
+        Icon::Restore
+    } else {
+        Icon::Maximize
+    };
     if button(ui, icon, accent_color()).clicked() {
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
     }
@@ -812,7 +839,11 @@ fn apply_visuals(ctx: &egui::Context, theme: &Theme, palette: &Palette) {
         egui::Visuals::light()
     };
     let bg = palette.bg;
-    let toward = if palette.dark { Color32::WHITE } else { Color32::BLACK };
+    let toward = if palette.dark {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
 
     // elementary (Pantheon) geometry: 0.25rem widget radius, 8px popup radius.
     visuals.window_corner_radius = egui::CornerRadius::same(8);
@@ -956,7 +987,11 @@ struct View {
 impl View {
     fn new(id: usize, session: Box<dyn Session>) -> Self {
         let screen = session.screen();
-        Self { id, session, screen }
+        Self {
+            id,
+            session,
+            screen,
+        }
     }
 }
 
@@ -1097,6 +1132,8 @@ struct TermApp {
     explorer_error: Option<String>,
     /// False until the first `refresh_explorer`, so the pane fills on open.
     explorer_loaded: bool,
+    /// Explorer entry whose context menu is open.
+    explorer_menu: Option<String>,
     /// Command history (from the shell history file) + filter query.
     history: Vec<String>,
     history_query: String,
@@ -1230,6 +1267,13 @@ enum RemoteAction {
     Delete,
 }
 
+/// What the Explorer context menu asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalAction {
+    Rename,
+    Delete,
+}
+
 /// What one native file dialog was asked to pick (see [`TermApp::open_picker`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PickerKind {
@@ -1255,33 +1299,40 @@ struct DownloadForm {
     error: Option<String>,
 }
 
-/// Rename dialog state: which remote entry, and the new name typed for it.
+/// Rename dialog: which entry, and the new name typed for it.
 #[derive(Clone)]
 struct RenameForm {
-    /// Full remote path being renamed.
+    /// Full path being renamed.
     path: String,
     name: String,
     error: Option<String>,
-    /// Grab the keyboard once, when the dialog opens (the row click left focus on the list).
+    /// Grab the keyboard once, when the dialog opens.
     focus: bool,
+    /// Explorer form (`std::fs`) instead of the SFTP client.
+    local: bool,
 }
 
-/// Delete confirmation for one remote entry (`dir` picks remove_dir over remove).
+/// Delete confirmation for one entry (`dir` picks remove_dir over remove).
 #[derive(Clone)]
 struct DeleteForm {
     path: String,
     dir: bool,
+    local: bool,
 }
 
-/// "New folder" dialog for the Remote pane: folder name + the folder it lands in.
+/// "New folder"/"New file" dialog: name + the folder it lands in.
 #[derive(Clone)]
 struct NewFolderForm {
-    /// Parent remote folder.
+    /// Parent folder.
     parent: String,
     name: String,
     error: Option<String>,
-    /// Grab the keyboard once, when the dialog opens (the `＋` click left focus on the button).
+    /// Grab the keyboard once, when the dialog opens.
     focus: bool,
+    /// Explorer form (`std::fs`) instead of the SFTP client.
+    local: bool,
+    /// Create a file instead of a folder.
+    file: bool,
 }
 
 /// Upload dialog state: local file + the remote folder it is written into.
@@ -1645,7 +1696,11 @@ impl TermApp {
             MenuCommand::ClosePane => self.close_pane(ctx),
             MenuCommand::RenamePane => {
                 let tab = &self.tabs[self.active];
-                let title = tab.panes.title(tab.active_pane).unwrap_or_default().to_owned();
+                let title = tab
+                    .panes
+                    .title(tab.active_pane)
+                    .unwrap_or_default()
+                    .to_owned();
                 self.pane_rename = Some(title);
                 self.pane_error = None;
             }
@@ -1963,9 +2018,14 @@ impl TermApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if icon_small_button_enabled(ui, Icon::Trash, !current, 12.0)
-                                            .on_hover_text(t(lang, L::DeleteProfile))
-                                            .clicked()
+                                        if icon_small_button_enabled(
+                                            ui,
+                                            Icon::Trash,
+                                            !current,
+                                            12.0,
+                                        )
+                                        .on_hover_text(t(lang, L::DeleteProfile))
+                                        .clicked()
                                         {
                                             ask_delete = Some(name.clone());
                                         }
@@ -2419,7 +2479,7 @@ impl TermApp {
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let chrome = self.palette.chrome();
-        
+
         egui::TopBottomPanel::top("tabs")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
@@ -2635,8 +2695,7 @@ impl TermApp {
                         SessionKind::Ssh => Icon::Passwords,
                         SessionKind::Telnet => Icon::Remote,
                     };
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
                     let color = ui.visuals().text_color();
                     icon.paint(ui.painter(), rect, color, 14.0);
                     let label = format!("{}{badge}", session.label);
@@ -2702,25 +2761,103 @@ impl TermApp {
             if icon_small_button(ui, Icon::Refresh, 12.0).clicked() {
                 self.refresh_explorer();
             }
+            if icon_small_button(ui, Icon::Plus, 12.0)
+                .on_hover_text(t(lang, L::NewFolder))
+                .clicked()
+            {
+                self.new_folder_form = Some(NewFolderForm {
+                    parent: self.explorer_path.clone(),
+                    name: String::new(),
+                    error: None,
+                    focus: true,
+                    local: true,
+                    file: false,
+                });
+            }
+            if icon_small_button(ui, Icon::File, 12.0)
+                .on_hover_text(t(lang, L::NewFile))
+                .clicked()
+            {
+                self.new_folder_form = Some(NewFolderForm {
+                    parent: self.explorer_path.clone(),
+                    name: String::new(),
+                    error: None,
+                    focus: true,
+                    local: true,
+                    file: true,
+                });
+            }
         });
 
         if let Some(err) = &self.explorer_error {
             ui.colored_label(Color32::LIGHT_RED, err);
         }
 
-        let mut action = None;
+        // Row click navigates/inserts; context menu renames/deletes.
+        let mut clicked = None;
+        let mut menu_pick: Option<(String, bool, LocalAction)> = None;
+        let mut menu_row = None;
+        let menu_open = self.explorer_menu.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, is_dir) in &self.explorer_entries {
                 let icon = if *is_dir { Icon::Explorer } else { Icon::File };
-                if icon_selectable(ui, icon, name, false, name).clicked() {
-                    action = Some((name.clone(), *is_dir));
+                let open = menu_open.as_deref() == Some(name.as_str());
+                let response = icon_selectable(ui, icon, name, open, name);
+                let mut picked = None;
+                response.context_menu(|ui| {
+                    if ui.button(t(lang, L::Rename)).clicked() {
+                        picked = Some(LocalAction::Rename);
+                        ui.close();
+                    }
+                    if ui.button(t(lang, L::Delete)).clicked() {
+                        picked = Some(LocalAction::Delete);
+                        ui.close();
+                    }
+                });
+                match picked {
+                    Some(picked) => {
+                        menu_row = Some(name.clone());
+                        menu_pick = Some((name.clone(), *is_dir, picked));
+                    }
+                    None if response.secondary_clicked() => menu_row = Some(name.clone()),
+                    None if response.clicked() => clicked = Some((name.clone(), *is_dir)),
+                    None => {}
                 }
             }
         });
 
-        if let Some((name, is_dir)) = action {
-            let path = std::path::Path::new(&self.explorer_path).join(&name);
-            let path = path.to_string_lossy().into_owned();
+        if let Some(name) = menu_row {
+            self.explorer_menu = Some(name);
+        }
+        if let Some((name, is_dir, picked)) = menu_pick {
+            self.explorer_menu = None;
+            let path = std::path::Path::new(&self.explorer_path)
+                .join(&name)
+                .to_string_lossy()
+                .into_owned();
+            match picked {
+                LocalAction::Rename => {
+                    self.rename_form = Some(RenameForm {
+                        path,
+                        name,
+                        error: None,
+                        focus: true,
+                        local: true,
+                    });
+                }
+                LocalAction::Delete => {
+                    self.delete_form = Some(DeleteForm {
+                        path,
+                        dir: is_dir,
+                        local: true,
+                    });
+                }
+            }
+        } else if let Some((name, is_dir)) = clicked {
+            let path = std::path::Path::new(&self.explorer_path)
+                .join(&name)
+                .to_string_lossy()
+                .into_owned();
             if is_dir {
                 navigate = Some(Some(path));
             } else if ui.input(|i| i.modifiers.shift) {
@@ -3244,7 +3381,14 @@ impl TermApp {
     }
 
     /// Queue one transfer in the active tab; `None` when the tab has no SFTP client.
-    fn enqueue(&mut self, name: String, op: crate::sftp::Op, local: std::path::PathBuf, remote: String, dir: bool) {
+    fn enqueue(
+        &mut self,
+        name: String,
+        op: crate::sftp::Op,
+        local: std::path::PathBuf,
+        remote: String,
+        dir: bool,
+    ) {
         let Some(queue) = self.tabs[self.active].queue.clone() else {
             return;
         };
@@ -3275,7 +3419,9 @@ impl TermApp {
         let jobs = queue.snapshot();
         let running = queue.active();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} ({running})", t(lang, L::Transfers))).strong());
+            ui.label(
+                egui::RichText::new(format!("{} ({running})", t(lang, L::Transfers))).strong(),
+            );
             if icon_small_button(ui, Icon::Trash, 12.0)
                 .on_hover_text(t(lang, L::ClearFinished))
                 .clicked()
@@ -3294,50 +3440,80 @@ impl TermApp {
         if jobs.is_empty() {
             return;
         }
-        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-            for job in &jobs {
-                let state = &job.state;
-                let done = state.bytes();
-                let total = state.total();
-                let (text, color) = match job.phase() {
-                    crate::sftp::JobPhase::Queued => (t(lang, L::PhaseQueued), Color32::GRAY),
-                    crate::sftp::JobPhase::Running => (t(lang, L::PhaseRunning), Color32::LIGHT_BLUE),
-                    crate::sftp::JobPhase::Paused => (t(lang, L::PhasePaused), Color32::YELLOW),
-                    crate::sftp::JobPhase::Done => (t(lang, L::PhaseDone), Color32::LIGHT_GREEN),
-                    crate::sftp::JobPhase::Cancelled => (t(lang, L::PhaseCancelled), Color32::GRAY),
-                    crate::sftp::JobPhase::Failed => (t(lang, L::PhaseFailed), Color32::LIGHT_RED),
-                };
-                let arrow = if job.op == crate::sftp::Op::Upload { "↑" } else { "↓" };
-                let label = if total > 0 {
-                    format!("{arrow} {} — {} / {} — {text}", job.name, human_size(done), human_size(total))
-                } else {
-                    format!("{arrow} {} — {} — {text}", job.name, human_size(done))
-                };
-                ui.horizontal(|ui| {
-                    if total > 0 && !matches!(job.phase(), crate::sftp::JobPhase::Done) {
-                        let fraction = done as f32 / total as f32;
-                        ui.add(egui::ProgressBar::new(fraction).desired_width(120.0).text(short_path(&job.remote)));
-                    }
-                    ui.colored_label(color, label);
-                    if state.cancelled() {
-                        return;
-                    }
-                    let paused = state.paused();
-                    let tip = if paused { t(lang, L::ResumeTransfer) } else { t(lang, L::PauseTransfer) };
-                    if icon_small_button(ui, if paused { Icon::Play } else { Icon::Pause }, 12.0)
+        egui::ScrollArea::vertical()
+            .max_height(140.0)
+            .show(ui, |ui| {
+                for job in &jobs {
+                    let state = &job.state;
+                    let done = state.bytes();
+                    let total = state.total();
+                    let (text, color) = match job.phase() {
+                        crate::sftp::JobPhase::Queued => (t(lang, L::PhaseQueued), Color32::GRAY),
+                        crate::sftp::JobPhase::Running => {
+                            (t(lang, L::PhaseRunning), Color32::LIGHT_BLUE)
+                        }
+                        crate::sftp::JobPhase::Paused => (t(lang, L::PhasePaused), Color32::YELLOW),
+                        crate::sftp::JobPhase::Done => {
+                            (t(lang, L::PhaseDone), Color32::LIGHT_GREEN)
+                        }
+                        crate::sftp::JobPhase::Cancelled => {
+                            (t(lang, L::PhaseCancelled), Color32::GRAY)
+                        }
+                        crate::sftp::JobPhase::Failed => {
+                            (t(lang, L::PhaseFailed), Color32::LIGHT_RED)
+                        }
+                    };
+                    let arrow = if job.op == crate::sftp::Op::Upload {
+                        "↑"
+                    } else {
+                        "↓"
+                    };
+                    let label = if total > 0 {
+                        format!(
+                            "{arrow} {} — {} / {} — {text}",
+                            job.name,
+                            human_size(done),
+                            human_size(total)
+                        )
+                    } else {
+                        format!("{arrow} {} — {} — {text}", job.name, human_size(done))
+                    };
+                    ui.horizontal(|ui| {
+                        if total > 0 && !matches!(job.phase(), crate::sftp::JobPhase::Done) {
+                            let fraction = done as f32 / total as f32;
+                            ui.add(
+                                egui::ProgressBar::new(fraction)
+                                    .desired_width(120.0)
+                                    .text(short_path(&job.remote)),
+                            );
+                        }
+                        ui.colored_label(color, label);
+                        if state.cancelled() {
+                            return;
+                        }
+                        let paused = state.paused();
+                        let tip = if paused {
+                            t(lang, L::ResumeTransfer)
+                        } else {
+                            t(lang, L::PauseTransfer)
+                        };
+                        if icon_small_button(
+                            ui,
+                            if paused { Icon::Play } else { Icon::Pause },
+                            12.0,
+                        )
                         .on_hover_text(tip)
                         .clicked()
-                    {
-                        state.set_paused(!paused);
-                    }
-                    if icon_small_button(ui, Icon::Trash, 12.0).clicked() {
-                        state.cancel();
-                    }
-                });
-            }
-        });
+                        {
+                            state.set_paused(!paused);
+                        }
+                        if icon_small_button(ui, Icon::Trash, 12.0).clicked() {
+                            state.cancel();
+                        }
+                    });
+                }
+            });
     }
-
 
     fn refresh_remote(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -3405,6 +3581,8 @@ impl TermApp {
                             name: String::new(),
                             error: None,
                             focus: true,
+                            local: false,
+                            file: false,
                         });
                     }
                     if icon_label_button(ui, Icon::Up, t(lang, L::Upload))
@@ -3434,7 +3612,11 @@ impl TermApp {
                 let text = if is_dir {
                     name.clone()
                 } else {
-                    format!("{name}  {}  {}", human_size(size), crate::sftp::mode_string(entry.mode))
+                    format!(
+                        "{name}  {}  {}",
+                        human_size(size),
+                        crate::sftp::mode_string(entry.mode)
+                    )
                 };
                 let open = menu_open.as_deref() == Some(name.as_str());
                 let response = icon_selectable(ui, icon, &text, open, name);
@@ -3499,10 +3681,15 @@ impl TermApp {
                         name: entry.name,
                         error: None,
                         focus: true,
+                        local: false,
                     });
                 }
                 RemoteAction::Delete => {
-                    self.delete_form = Some(DeleteForm { path, dir: entry.dir });
+                    self.delete_form = Some(DeleteForm {
+                        path,
+                        dir: entry.dir,
+                        local: false,
+                    });
                 }
             }
         }
@@ -3522,7 +3709,13 @@ impl TermApp {
         };
         let local = folder.join(&entry.name);
         let name = entry.name.clone();
-        self.enqueue(name, crate::sftp::Op::Download, local, remote.to_owned(), entry.dir);
+        self.enqueue(
+            name,
+            crate::sftp::Op::Download,
+            local,
+            remote.to_owned(),
+            entry.dir,
+        );
         let shown = short_path(&folder.to_string_lossy());
         let message = crate::lang::fill(self.lang, L::QueuedDownload, &[remote, &shown]);
         self.show_status(&message);
@@ -3618,7 +3811,13 @@ impl TermApp {
         let remote = crate::sftp::upload_target(&folder, local);
         let name = remote.rsplit('/').next().unwrap_or("upload").to_owned();
         let dir = local.is_dir();
-        self.enqueue(name.clone(), crate::sftp::Op::Upload, local.to_path_buf(), remote, dir);
+        self.enqueue(
+            name.clone(),
+            crate::sftp::Op::Upload,
+            local.to_path_buf(),
+            remote,
+            dir,
+        );
         let shown = short_path(&folder);
         let message = crate::lang::fill(self.lang, L::QueuedUpload, &[&name, &shown]);
         self.show_status(&message);
@@ -3719,7 +3918,13 @@ impl TermApp {
     /// Download `remote` to a local path (SFTP `get`); rows land in the Transfers list.
     fn download_file(&mut self, remote: &str, local: &std::path::Path) {
         let name = remote.rsplit('/').next().unwrap_or("download").to_owned();
-        self.enqueue(name.clone(), crate::sftp::Op::Download, local.to_path_buf(), remote.to_owned(), false);
+        self.enqueue(
+            name.clone(),
+            crate::sftp::Op::Download,
+            local.to_path_buf(),
+            remote.to_owned(),
+            false,
+        );
         let shown = short_path(&local.to_string_lossy());
         let message = crate::lang::fill(self.lang, L::QueuedDownload, &[remote, &shown]);
         self.show_status(&message);
@@ -3821,7 +4026,11 @@ impl TermApp {
         let Some(mut form) = self.rename_form.clone() else {
             return;
         };
-        let parent = crate::sftp::parent_of(&form.path).unwrap_or_else(|| ".".to_owned());
+        let parent = if form.local {
+            local_parent(&form.path)
+        } else {
+            crate::sftp::parent_of(&form.path).unwrap_or_else(|| ".".to_owned())
+        };
         let mut submit = false;
         egui::Window::new(t(lang, L::Rename))
             .collapsible(false)
@@ -3863,10 +4072,21 @@ impl TermApp {
                     if name.is_empty() || name.contains('/') {
                         form.error = Some(t(lang, L::RemoteNameInvalid).to_owned());
                     } else {
-                        let to = crate::sftp::join(&parent, &name);
-                        let result = match self.tabs[self.active].remote.as_ref() {
-                            Some(client) => client.rename(&form.path, &to),
-                            None => return,
+                        let to = if form.local {
+                            std::path::Path::new(&parent)
+                                .join(&name)
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            crate::sftp::join(&parent, &name)
+                        };
+                        let result: Result<(), Box<dyn std::error::Error>> = if form.local {
+                            std::fs::rename(&form.path, &to).map_err(Into::into)
+                        } else {
+                            match self.tabs[self.active].remote.as_ref() {
+                                Some(client) => client.rename(&form.path, &to),
+                                None => return,
+                            }
                         };
                         let message = match result {
                             Ok(()) => {
@@ -3879,7 +4099,11 @@ impl TermApp {
                         };
                         self.show_status(&message);
                         self.rename_form = None;
-                        self.refresh_remote();
+                        if form.local {
+                            self.refresh_explorer();
+                        } else {
+                            self.refresh_remote();
+                        }
                         return;
                     }
                 }
@@ -3923,11 +4147,19 @@ impl TermApp {
         if submit {
             let path = form.path.clone();
             let dir = form.dir;
-            let result = match self.tabs[self.active].remote.as_ref() {
-                // A non-empty folder is refused by the server (`rmdir` semantics, no recursion).
-                Some(client) if dir => client.remove_dir(&path),
-                Some(client) => client.remove(&path),
-                None => return,
+            let result: Result<(), Box<dyn std::error::Error>> = if form.local {
+                if dir {
+                    std::fs::remove_dir(&path).map_err(Into::into)
+                } else {
+                    std::fs::remove_file(&path).map_err(Into::into)
+                }
+            } else {
+                match self.tabs[self.active].remote.as_ref() {
+                    // Non-empty folders are refused (`rmdir` semantics).
+                    Some(client) if dir => client.remove_dir(&path),
+                    Some(client) => client.remove(&path),
+                    None => return,
+                }
             };
             let shown = short_path(&form.path);
             let message = match result {
@@ -3936,7 +4168,11 @@ impl TermApp {
             };
             self.show_status(&message);
             self.delete_form = None;
-            self.refresh_remote();
+            if form.local {
+                self.refresh_explorer();
+            } else {
+                self.refresh_remote();
+            }
         }
     }
 
@@ -3954,9 +4190,7 @@ impl TermApp {
             .default_width(320.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut name).desired_width(240.0),
-                );
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
                 // The only other widgets are buttons, so always grabbing focus is fine.
                 field.request_focus();
                 if let Some(error) = &error {
@@ -4001,14 +4235,20 @@ impl TermApp {
         self.pane_error = None;
     }
 
-    /// New-folder dialog: one name created inside the folder the pane shows.
+    /// New-folder / new-file dialog: one name inside the folder the pane shows.
     fn new_folder_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let Some(mut form) = self.new_folder_form.clone() else {
             return;
         };
+        let title = if form.file { L::NewFile } else { L::NewFolder };
+        let hint = if form.file {
+            L::NewFileHint
+        } else {
+            L::NewFolderHint
+        };
         let mut submit = false;
-        egui::Window::new(t(lang, L::NewFolder))
+        egui::Window::new(t(lang, title))
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
@@ -4018,7 +4258,7 @@ impl TermApp {
                     .on_hover_text(&form.parent);
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut form.name)
-                        .hint_text(t(lang, L::NewFolderHint))
+                        .hint_text(t(lang, hint))
                         .desired_width(260.0),
                 );
                 // Focus the field once: `＋` was clicked, so the keyboard would stay on the button.
@@ -4054,25 +4294,51 @@ impl TermApp {
                     } else if name.is_empty() || name.contains('/') {
                         form.error = Some(t(lang, L::RemoteNameInvalid).to_owned());
                     } else {
-                        let path = crate::sftp::join(form.parent.trim(), &name);
-                        let result = match self.tabs[self.active].remote.as_ref() {
-                            Some(client) => client.create_dir(&path),
-                            None => return,
+                        let path = if form.local {
+                            std::path::Path::new(form.parent.trim())
+                                .join(&name)
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            crate::sftp::join(form.parent.trim(), &name)
+                        };
+                        let result: Result<(), Box<dyn std::error::Error>> = if form.file {
+                            // Local only; SFTP makes files via upload, not an empty one.
+                            std::fs::File::create(&path).map(|_| ()).map_err(Into::into)
+                        } else if form.local {
+                            std::fs::create_dir(&path).map_err(Into::into)
+                        } else {
+                            match self.tabs[self.active].remote.as_ref() {
+                                Some(client) => client.create_dir(&path),
+                                None => return,
+                            }
                         };
                         let message = match result {
                             Ok(()) => {
                                 let parent = short_path(&form.parent);
-                                crate::lang::fill(self.lang, L::FolderCreatedIn, &[&name, &parent])
+                                let key = if form.file {
+                                    L::FileCreatedIn
+                                } else {
+                                    L::FolderCreatedIn
+                                };
+                                crate::lang::fill(self.lang, key, &[&name, &parent])
                             }
-                            Err(error) => crate::lang::fill(
-                                self.lang,
-                                L::CreateFolderFailed,
-                                &[&error.to_string()],
-                            ),
+                            Err(error) => {
+                                let key = if form.file {
+                                    L::CreateFileFailed
+                                } else {
+                                    L::CreateFolderFailed
+                                };
+                                crate::lang::fill(self.lang, key, &[&error.to_string()])
+                            }
                         };
                         self.show_status(&message);
                         self.new_folder_form = None;
-                        self.refresh_remote();
+                        if form.local {
+                            self.refresh_explorer();
+                        } else {
+                            self.refresh_remote();
+                        }
                         return;
                     }
                 }
@@ -4138,7 +4404,11 @@ impl TermApp {
                     let text = format!("0{mode:o}");
                     let message = match result {
                         Ok(()) => crate::lang::fill(self.lang, L::PermissionsSet, &[&text, &shown]),
-                        Err(error) => crate::lang::fill(self.lang, L::PermissionsFailed, &[&error.to_string()]),
+                        Err(error) => crate::lang::fill(
+                            self.lang,
+                            L::PermissionsFailed,
+                            &[&error.to_string()],
+                        ),
                     };
                     self.show_status(&message);
                     self.chmod_form = None;
@@ -4299,6 +4569,15 @@ fn short_path(path: &str) -> String {
     } else {
         tail.join("/")
     }
+}
+
+/// Parent folder of a local path; `"."` when there is none.
+fn local_parent(path: &str) -> String {
+    std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_owned())
 }
 
 /// Read the host clipboard; `selection` = X11 primary. `arboard` adds reads egui lacks.
@@ -4927,6 +5206,7 @@ impl TermApp {
             new_folder_form: None,
             chmod_form: None,
             remote_menu: None,
+            explorer_menu: None,
             profiles_open: false,
             profiles: Vec::new(),
             confirm_delete: None,
@@ -4952,7 +5232,11 @@ impl TermApp {
             .unwrap_or(stored);
         app.set_zoom(&cc.egui_ctx, initial);
         // `NEOTERM_SPLIT=right|down|left|up`: split at startup (pane-layout snapshots).
-        if let Some(side) = std::env::var("NEOTERM_SPLIT").ok().as_deref().and_then(split_of) {
+        if let Some(side) = std::env::var("NEOTERM_SPLIT")
+            .ok()
+            .as_deref()
+            .and_then(split_of)
+        {
             app.pane_area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
             app.split_pane(side, &cc.egui_ctx);
         }
@@ -5434,9 +5718,10 @@ impl TermApp {
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_HEIGHT));
         let pane = tab.panes.panes().iter().find(|pane| pane.id == id);
         let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
-        let color = pane
-            .and_then(|pane| pane.color)
-            .map_or_else(|| ui.visuals().weak_text_color(), |(r, g, b)| Color32::from_rgb(r, g, b));
+        let color = pane.and_then(|pane| pane.color).map_or_else(
+            || ui.visuals().weak_text_color(),
+            |(r, g, b)| Color32::from_rgb(r, g, b),
+        );
         ui.painter().text(
             bar.min + Vec2::new(4.0, 0.0),
             Align2::LEFT_TOP,
@@ -5455,7 +5740,8 @@ impl TermApp {
         let mut slot = |ui: &mut egui::Ui, icon: Icon| {
             x -= HEADER_HEIGHT;
             let hit = Rect::from_min_size(Pos2::new(x, bar.min.y), Vec2::splat(HEADER_HEIGHT));
-            let response = ui.interact(hit, ui.id().with((id, icon as usize)), egui::Sense::click());
+            let response =
+                ui.interact(hit, ui.id().with((id, icon as usize)), egui::Sense::click());
             let tint = if response.hovered() {
                 ui.visuals().strong_text_color()
             } else {
@@ -5518,8 +5804,15 @@ fn divider_drag(ui: &mut egui::Ui, divider: &crate::panes::Divider) -> Option<(u
     }
     let pointer = response.interact_pointer_pos()?;
     let span = (divider.end - divider.start).max(1.0);
-    let along = if divider.side_by_side { pointer.x } else { pointer.y };
-    Some((divider.index, ((along - divider.start) / span).clamp(0.05, 0.95)))
+    let along = if divider.side_by_side {
+        pointer.x
+    } else {
+        pointer.y
+    };
+    Some((
+        divider.index,
+        ((along - divider.start) / span).clamp(0.05, 0.95),
+    ))
 }
 
 impl TermApp {
@@ -5819,7 +6112,11 @@ impl TermApp {
             }
         }
 
-        let response = ui.interact(grid, ui.id().with(("grid", pane)), egui::Sense::click_and_drag());
+        let response = ui.interact(
+            grid,
+            ui.id().with(("grid", pane)),
+            egui::Sense::click_and_drag(),
+        );
         // A click (or drag start) moves the keyboard to this pane; `select_pane` does it by key.
         if response.clicked() || response.dragged() {
             self.tabs[self.active].active_pane = pane;
@@ -5844,7 +6141,13 @@ impl TermApp {
         }
 
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll != 0.0 {
+        // Ctrl+wheel zooms; plain wheel still scrolls the grid.
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        if ctrl && scroll != 0.0 {
+            if let Some(next) = zoom_from_scroll(scroll, self.zoom) {
+                self.set_zoom(ui.ctx(), next);
+            }
+        } else if scroll != 0.0 {
             // `window.mouseWheelScrollLines`: wheel notches per cell (`cell_h` stays the divisor).
             let lines = (scroll / cell_h * self.settings.wheel_lines).round() as i32;
             let lines = if lines == 0 {
@@ -6101,6 +6404,17 @@ fn clamp_zoom(factor: f32) -> f32 {
     stepped.clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+/// Ctrl+wheel step; `None` at the `ZOOM_MIN..=ZOOM_MAX` bounds.
+fn zoom_from_scroll(wheel_y: f32, zoom: f32) -> Option<f32> {
+    let factor = if wheel_y > 0.0 {
+        zoom + ZOOM_STEP
+    } else {
+        zoom - ZOOM_STEP
+    };
+    let next = clamp_zoom(factor);
+    (next != zoom).then_some(next)
+}
+
 /// Parse a label like `Ctrl+Shift+B`; unknown keys or no modifier mean "no shortcut".
 fn parse_binding(label: &str) -> Option<Binding> {
     let mut binding = Binding {
@@ -6257,6 +6571,14 @@ mod tests {
         assert_eq!(wrap_tab(0, 1, 1), 0);
     }
 
+    /// Explorer rename dialog needs the file's folder; a bare name stays in `.`.
+    #[test]
+    fn local_parent_yields_the_folder_for_the_rename_dialog() {
+        assert_eq!(local_parent("/home/u/notes.txt"), "/home/u");
+        assert_eq!(local_parent("/etc"), "/");
+        assert_eq!(local_parent("notes.txt"), ".");
+    }
+
     /// `NEOTERM_SPLIT` names the split side; anything else leaves the tab unsplit.
     #[test]
     fn startup_split_names_are_parsed() {
@@ -6277,6 +6599,23 @@ mod tests {
         assert_eq!(clamp_zoom(0.0), ZOOM_MIN);
         assert_eq!(clamp_zoom(99.0), ZOOM_MAX);
         assert_eq!(clamp_zoom(1.24), 1.2);
+    }
+
+    /// Ctrl+wheel zooms; the bounds stop it cleanly.
+    #[test]
+    fn ctrl_wheel_zooms_and_stops_at_the_bounds() {
+        assert_eq!(zoom_from_scroll(10.0, 1.0), Some(1.1));
+        assert_eq!(zoom_from_scroll(-10.0, 1.0), Some(clamp_zoom(0.9)));
+        assert_eq!(
+            zoom_from_scroll(10.0, ZOOM_MAX),
+            None,
+            "sudah di batas atas"
+        );
+        assert_eq!(
+            zoom_from_scroll(-10.0, ZOOM_MIN),
+            None,
+            "sudah di batas bawah"
+        );
     }
 
     #[test]
@@ -6591,7 +6930,10 @@ mod desktop_tests {
     #[test]
     fn parses_desktop_accent_and_font_values() {
         // KDE `AccentColor` is `"r,g,b"`; unknown names give no color.
-        assert_eq!(parse_csv_rgb("61, 174, 233"), Some(Color32::from_rgb(61, 174, 233)));
+        assert_eq!(
+            parse_csv_rgb("61, 174, 233"),
+            Some(Color32::from_rgb(61, 174, 233))
+        );
         assert_eq!(parse_csv_rgb("not,rgb"), None);
         // GNOME accent names and elementary theme names both resolve.
         assert!(gnome_accent("purple").is_some());

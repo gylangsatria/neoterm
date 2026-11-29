@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 1.0.2.
+Version 0.3.0 (pre-1.0: usable, but not production-stable yet).
 
 ## Status
 
@@ -25,8 +25,8 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename/chmod, resume + recursive folders, progress/pause/cancel, remote pane (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
 | Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
-| Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
-| Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
+| Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing; `＋`/file icons create a folder or file, right-click a row to rename or delete) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
+| Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, `Ctrl`+wheel, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
 | UI language | English + Bahasa Indonesia (`application.language`); picked in Tools → Settings, default from `LC_ALL`/`LC_MESSAGES`/`LANG`, `--lang id` / `NEOTERM_LANG=id` for one run, and `qsTr` in `data/statusbar.json` follows it |
 | Password manager | Per-profile saved logins (`terminal/onekeys.config`, sealed like session passwords): Tools → Password Manager or the sidebar key icon; sessions pick one with `session.oneKey` instead of an inline password |
@@ -47,7 +47,7 @@ cargo test                          # 123 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 1.0.2
+./target/release/neoterm --version                      # 0.3.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -127,9 +127,9 @@ without a host screenshot tool. `NEOTERM_SESSION_FORM`, `NEOTERM_PASSWORDS_DIALO
 password entry form) at startup for the same purpose; `NEOTERM_ABOUT=1` opens
 Help → About.
 
-Window zoom is View → Zoom (Zoom In / Zoom Out / Reset Zoom) or `Ctrl`+`+` /
-`Ctrl`+`-` / `Ctrl`+`0`; the factor is saved as `text.zoomFactor` in the profile,
-and `NEOTERM_ZOOM=1.5` overrides it for one run.
+Window zoom is View → Zoom (Zoom In / Zoom Out / Reset Zoom), `Ctrl`+`+` /
+`Ctrl`+`-` / `Ctrl`+`0`, or `Ctrl`+wheel over the grid; the factor is saved as
+`text.zoomFactor` in the profile, and `NEOTERM_ZOOM=1.5` overrides it for one run.
 
 Everything else lives in Tools → Settings (or `neoterm --settings`), which writes
 the WindTerm option names straight into `user.config`:
@@ -186,8 +186,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_1.0.2_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_1.0.2_x86_64.AppImage && ./dist/neoterm_1.0.2_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.3.0_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.3.0_x86_64.AppImage && ./dist/neoterm_0.3.0_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

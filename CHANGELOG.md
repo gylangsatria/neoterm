@@ -3,6 +3,23 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [0.3.1] — 2026-11-30
+
+### Fixed
+
+- **Frameless window could not be resized or moved** — `with_decorations(false)`
+  drops the OS border and title bar, so only minimize / maximize / close worked.
+  A 5px invisible edge now sends `ViewportCommand::BeginResize` on press (and
+  swaps to the resize cursor on hover) for all eight directions. The empty
+  menubar/tabbar space acts as the title bar: a drag there sends
+  `ViewportCommand::StartDrag` to the OS/compositor, and a double-click toggles
+  maximize. Works on X11, Wayland and Windows.
+- **SSH session showed "Not Responding"** — opening a saved session ran the
+  handshake (`russh` `block_on`) on the UI thread, freezing the render loop for
+  as long as the connection took; the terminal still worked once it landed. The
+  handshake now runs on a worker thread and `update` polls it, with a
+  `Connecting to …` status while it runs.
+
 ## [0.3.0] — 2026-11-29
 
 ### Added

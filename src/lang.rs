@@ -223,6 +223,8 @@ pub enum L {
     RemotePathRequired,
     RemoteNameInvalid,
     RemoteMenuTip,
+    Connecting,
+    ConnectingTo,
     Appearance,
     AppearanceSystem,
     AppearanceLight,
@@ -262,7 +264,7 @@ pub enum L {
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 191] = [
+static EN_ID: [(&str, &str); 193] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -419,6 +421,8 @@ static EN_ID: [(&str, &str); 191] = [
     ("remote folder must not be empty", "folder remote tidak boleh kosong"),
     ("name cannot contain /", "nama tidak boleh mengandung /"),
     ("right-click a file for download, rename or delete", "klik kanan file untuk unduh, ubah nama, atau hapus"),
+    ("Connecting…", "Menyambungkan…"),
+    ("Connecting to {}…", "Menyambungkan ke {}…"),
     ("appearance", "tampilan"),
     ("follow system", "ikut sistem"),
     ("light", "terang"),

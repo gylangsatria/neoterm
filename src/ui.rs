@@ -1,7 +1,7 @@
 //! egui renderer for one session + keyboard input -> PTY bytes (cells drawn per run).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::selection::SelectionType;
@@ -89,7 +89,9 @@ pub struct Opened {
 
 /// Opens a saved entry as a new tab; `cwd` = the active tab's directory, Shell only.
 pub type SessionSpawn = std::sync::Arc<
-    dyn Fn(&crate::session::store::StoredSession, Option<String>) -> Result<Opened, String>,
+    dyn Fn(&crate::session::store::StoredSession, Option<String>) -> Result<Opened, String>
+        + Send
+        + Sync,
 >;
 
 /// See `TermApp::new`: the spawn/CLI options are passed straight through from the CLI.
@@ -1139,6 +1141,8 @@ struct TermApp {
     history_query: String,
     /// Opens a saved session as a new tab; `None` when the app cannot connect out.
     session_spawn: Option<SessionSpawn>,
+    /// Session handshake running on a worker thread: `(label, result)`, polled each frame.
+    session_opening: Option<mpsc::Receiver<(String, Result<Opened, String>)>>,
     /// Add/edit form for a saved session; `None` = the form is closed.
     session_form: Option<SessionForm>,
     /// Session whose password was not sealed; kept for this run.
@@ -1505,6 +1509,7 @@ impl TermApp {
         egui::TopBottomPanel::top("menubar")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
+                drag_strip(ui, 26.0); // pertama, sebelum widget apa pun
                 ui.horizontal(|ui| {
                     egui::MenuBar::new().ui(ui, |ui| {
                         for menu in &menus {
@@ -1516,13 +1521,6 @@ impl TermApp {
                     // Window controls live on the toolbar row, top-right, as in a normal app.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         window_controls(ui, ctx);
-                        let drag = ui.available_rect_before_wrap();
-                        if ui
-                            .interact(drag, ui.id().with("menubar_drag"), egui::Sense::drag())
-                            .dragged_by(egui::PointerButton::Primary)
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
                     });
                 });
             });
@@ -2483,6 +2481,7 @@ impl TermApp {
         egui::TopBottomPanel::top("tabs")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
+                drag_strip(ui, 32.0); // pertama
                 ui.set_height(32.0);
                 ui.horizontal(|ui| {
                     // MobaXterm-style toolbar toggle for the sidebar.
@@ -2539,17 +2538,6 @@ impl TermApp {
                     {
                         self.split_pane(crate::panes::Split::Right, ctx);
                     }
-
-                    // Empty space right of the tabs drags the window.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let drag = ui.available_rect_before_wrap();
-                        if ui
-                            .interact(drag, ui.id().with("tabbar_drag"), egui::Sense::drag())
-                            .dragged_by(egui::PointerButton::Primary)
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                    });
 
                     if let Some(index) = select {
                         self.active = index;
@@ -2887,7 +2875,7 @@ impl TermApp {
         self.session_form = Some(SessionForm::new_ssh());
     }
 
-    /// Open a saved session as a new tab through the protocol factory.
+    /// Open a saved session off the UI thread; a frozen `update` reads as "Not Responding".
     fn open_session(&mut self, session: &crate::session::store::StoredSession) {
         let Some(session_spawn) = self.session_spawn.clone() else {
             self.show_status(self.tr(L::SessionsUnavailable));
@@ -2919,13 +2907,33 @@ impl TermApp {
         } else {
             None
         };
-        match session_spawn(&session, cwd) {
-            Ok(opened) => {
-                let title = session.label.clone();
-                self.tabs.push(Tab::new(opened.session, opened.sftp, title));
+        let label = session.label.clone();
+        let status = crate::lang::fill(self.lang, L::ConnectingTo, &[&label]);
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send((label, session_spawn(&session, cwd)));
+        });
+        self.session_opening = Some(receiver);
+        self.show_status(&status);
+    }
+
+    /// Finish a worker-thread handshake; called every frame while one is in flight.
+    fn poll_session(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.session_opening.as_ref() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok((label, Ok(opened))) => {
+                self.session_opening = None;
+                self.tabs.push(Tab::new(opened.session, opened.sftp, label));
                 self.active = self.tabs.len() - 1;
             }
-            Err(error) => self.show_status(&format!("{}: {error}", session.label)),
+            Ok((label, Err(error))) => {
+                self.session_opening = None;
+                self.show_status(&format!("{label}: {error}"));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.session_opening = None,
+            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint(),
         }
     }
 
@@ -5180,6 +5188,7 @@ impl TermApp {
             history: Vec::new(),
             history_query: String::new(),
             session_spawn,
+            session_opening: None,
             session_form: None,
             pending_password: None,
             pending_paste: None,
@@ -5405,6 +5414,9 @@ impl eframe::App for TermApp {
         if self.picker.is_some() {
             self.poll_picker(ctx);
         }
+        if self.session_opening.is_some() {
+            self.poll_session(ctx);
+        }
         // Our zoom is authoritative: egui's own Ctrl +/- handling would fight the saved value.
         ctx.set_zoom_factor(self.zoom);
 
@@ -5601,9 +5613,88 @@ impl eframe::App for TermApp {
         self.status_bar(ctx);
 
         self.terminal_body(ctx, cell_w, cell_h, mode);
+        self.window_resize_zones(ctx);
 
         // ponytail: repaint at 60fps; switch to a reader-thread wake-up if CPU is wasteful.
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+/// Width of the invisible border that starts a native resize; stays under the 6px panel margin.
+const RESIZE_BORDER: f32 = 5.0;
+
+/// Area kosong di toolbar = "title bar"; pakai `drag_started`, lalu bersihkan state drag karena release di-ambil OS.
+fn window_move(ui: &mut egui::Ui, rect: Rect) {
+    let response = ui.interact(
+        rect,
+        ui.id().with("neoterm_window_move"),
+        egui::Sense::click_and_drag(),
+    );
+    let ctx = ui.ctx().clone();
+    if response.double_clicked() {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        return;
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        ctx.stop_dragging();
+    }
+}
+
+/// Daftarkan baris bar sebagai pegangan drag; panggil pertama di panel supaya widget sesudahnya di atas.
+fn drag_strip(ui: &mut egui::Ui, row_height: f32) {
+    let max = ui.max_rect();
+    let band = Rect::from_min_size(
+        max.min - Vec2::splat(PANEL_PAD),
+        Vec2::new(max.width() + PANEL_PAD * 2.0, row_height + PANEL_PAD * 2.0),
+    );
+    // Tepi jendela dikecualikan agar zona resize tetap berfungsi.
+    let band = band.intersect(ui.ctx().content_rect().shrink(RESIZE_BORDER));
+    if band.is_positive() {
+        window_move(ui, band);
+    }
+}
+
+impl TermApp {
+    /// Frameless windows lose the OS resize border; re-add one within `RESIZE_BORDER` of an edge.
+    fn window_resize_zones(&mut self, ctx: &egui::Context) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if maximized || self.fullscreen {
+            return;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        // An in-progress widget drag (the edge scrollbar) keeps the pointer; bare chrome resizes.
+        if ctx.interaction_snapshot(|s| s.dragged.is_some()) {
+            return;
+        }
+        let rect = ctx.content_rect();
+        let (left, right) = (
+            pos.x - rect.left() <= RESIZE_BORDER,
+            rect.right() - pos.x <= RESIZE_BORDER,
+        );
+        let (top, bottom) = (
+            pos.y - rect.top() <= RESIZE_BORDER,
+            rect.bottom() - pos.y <= RESIZE_BORDER,
+        );
+        use egui::ResizeDirection as Dir;
+        let (direction, cursor) = match (top, bottom, left, right) {
+            (true, _, true, _) => (Dir::NorthWest, egui::CursorIcon::ResizeNwSe),
+            (true, _, _, true) => (Dir::NorthEast, egui::CursorIcon::ResizeNeSw),
+            (_, true, true, _) => (Dir::SouthWest, egui::CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (Dir::SouthEast, egui::CursorIcon::ResizeNwSe),
+            (true, _, _, _) => (Dir::North, egui::CursorIcon::ResizeVertical),
+            (_, true, _, _) => (Dir::South, egui::CursorIcon::ResizeVertical),
+            (_, _, true, _) => (Dir::West, egui::CursorIcon::ResizeHorizontal),
+            (_, _, _, true) => (Dir::East, egui::CursorIcon::ResizeHorizontal),
+            _ => return,
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
     }
 }
 
@@ -6588,6 +6679,86 @@ mod tests {
         assert_eq!(split_of("up"), Some(crate::panes::Split::Up));
         assert_eq!(split_of(""), None);
         assert_eq!(split_of("middle"), None);
+    }
+
+    /// Drag dari area kosong toolbar harus mengirim `StartDrag` ke OS.
+    #[test]
+    fn dragging_the_empty_toolbar_starts_a_native_window_drag() {
+        let ctx = egui::Context::default();
+        let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 40.0));
+        let start = Pos2::new(400.0, 12.0);
+
+        let frame = |events: Vec<egui::Event>| -> bool {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| window_move(ui, band));
+            });
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::StartDrag))
+        };
+
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let started = frame(vec![egui::Event::PointerMoved(
+            start + Vec2::new(30.0, 0.0),
+        )]) || frame(vec![egui::Event::PointerMoved(
+            start + Vec2::new(60.0, 0.0),
+        )]);
+        assert!(started, "drag di area kosong harus memulai StartDrag");
+    }
+
+    /// A click in the empty menubar space must land inside the drag band.
+    #[test]
+    fn menubar_empty_space_is_a_drag_band() {
+        let ctx = egui::Context::default();
+        let mut band = Rect::NOTHING;
+        // Two menu buttons on the left, three window controls on the right, like the real bar.
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            input.events = vec![egui::Event::PointerMoved(Pos2::new(400.0, 12.0))];
+            let output = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::top("menubar")
+                    .frame(egui::Frame::NONE.inner_margin(PANEL_PAD))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.menu_button("File", |_| {});
+                            ui.menu_button("Edit", |_| {});
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for _ in 0..3 {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(24.0, 24.0),
+                                            egui::Sense::click(),
+                                        );
+                                    }
+                                    band = ui.available_rect_before_wrap();
+                                    window_move(ui, band);
+                                },
+                            );
+                        });
+                    });
+            });
+            let _ = output;
+        }
+        assert!(
+            band.contains(Pos2::new(400.0, 12.0)),
+            "empty menubar space must be a drag band, got {band:?}"
+        );
     }
 
     /// The toolbar `+`, the sidebar `+ New` and the menu all start from this same form.

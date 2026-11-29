@@ -254,11 +254,15 @@ pub enum L {
     RenamePane,
     SplitNeedsShell,
     SplitTooSmall,
+    NewFile,
+    NewFileHint,
+    FileCreatedIn,
+    CreateFileFailed,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 187] = [
+static EN_ID: [(&str, &str); 191] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -405,7 +409,7 @@ static EN_ID: [(&str, &str); 187] = [
     ("renamed {} to {}", "{} diubah namanya jadi {}"),
     ("rename failed: {}", "gagal ubah nama: {}"),
     ("Delete file", "Hapus file"),
-    ("delete this remote file?", "hapus file remote ini?"),
+    ("delete this file?", "hapus file ini?"),
     ("deleted {}", "{} dihapus"),
     ("delete failed: {}", "gagal menghapus: {}"),
     ("New folder", "Folder baru"),
@@ -446,6 +450,10 @@ static EN_ID: [(&str, &str); 187] = [
     ("Rename Pane", "Ubah Nama Panel"),
     ("split needs a local shell tab (Ctrl+Shift+T)", "belah butuh tab shell lokal (Ctrl+Shift+T)"),
     ("pane too small to split", "panel terlalu kecil untuk dibelah"),
+    ("New file", "File baru"),
+    ("new file name", "nama file baru"),
+    ("file {} created in {}", "file {} dibuat di {}"),
+    ("create file failed: {}", "gagal membuat file: {}"),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -539,7 +547,7 @@ mod tests {
     #[test]
     fn every_key_indexes_its_own_row() {
         // `L` is a positional index into `EN_ID`; a mismatch swaps two dialogs' strings.
-        let count = L::SplitTooSmall as usize + 1;
+        let count = L::CreateFileFailed as usize + 1;
         assert_eq!(count, EN_ID.len(), "L dan EN_ID tidak sejajar");
         assert_eq!(t(Lang::En, L::Upload), "Upload");
         assert_eq!(t(Lang::En, L::Download), "Download");

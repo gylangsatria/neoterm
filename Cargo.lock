@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "neoterm"
-version = "1.0.2"
+version = "0.3.0"
 dependencies = [
  "aes",
  "alacritty_terminal",

@@ -3,7 +3,7 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
-## [1.0.2] — 2026-11-29
+## [0.3.0] — 2026-11-29
 
 ### Added
 
@@ -36,7 +36,7 @@ Versioning follows [SemVer](https://semver.org/).
   held (same step and `text.zoomFactor` as `Ctrl`+`+`/`Ctrl`+`-`); the plain wheel
   still scrolls the grid.
 
-## [1.0.1] — 2026-11-28
+## [0.2.0] — 2026-11-28
 
 ### Added
 

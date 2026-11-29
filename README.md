@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 1.0.2.
+Version 0.3.0 (pre-1.0: usable, but not production-stable yet).
 
 ## Status
 
@@ -47,7 +47,7 @@ cargo test                          # 123 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 1.0.2
+./target/release/neoterm --version                      # 0.3.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -186,8 +186,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_1.0.2_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_1.0.2_x86_64.AppImage && ./dist/neoterm_1.0.2_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.3.0_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.3.0_x86_64.AppImage && ./dist/neoterm_0.3.0_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

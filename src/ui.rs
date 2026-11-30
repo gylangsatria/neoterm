@@ -1139,6 +1139,8 @@ struct TermApp {
     /// Command history (from the shell history file) + filter query.
     history: Vec<String>,
     history_query: String,
+    /// Last history reload; the pane re-reads the file while it is open.
+    history_at: Instant,
     /// Opens a saved session as a new tab; `None` when the app cannot connect out.
     session_spawn: Option<SessionSpawn>,
     /// Session handshake running on a worker thread: `(label, result)`, polled each frame.
@@ -4499,6 +4501,8 @@ impl TermApp {
     }
 
     fn load_history(&mut self) {
+        // Stamp the read so a missing/failed read does not retry every frame.
+        self.history_at = Instant::now();
         // Last commands from the login shell's history; newest last (shown reversed).
         let Some(home) = std::env::var_os("HOME") else {
             return;
@@ -5187,6 +5191,7 @@ impl TermApp {
             explorer_loaded: false,
             history: Vec::new(),
             history_query: String::new(),
+            history_at: Instant::now(),
             session_spawn,
             session_opening: None,
             session_form: None,
@@ -5609,6 +5614,13 @@ impl eframe::App for TermApp {
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
             self.refresh_status();
+        }
+        // The shell appends to its history file as commands run; reload while the pane is open.
+        if self.sidebar_open
+            && self.sidebar_mode == SidebarMode::History
+            && self.history_at.elapsed() >= Duration::from_secs(1)
+        {
+            self.load_history();
         }
         self.status_bar(ctx);
 

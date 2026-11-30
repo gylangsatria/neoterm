@@ -3,6 +3,15 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [0.3.2] — 2026-11-30
+
+### Fixed
+
+- **Sidebar History pane was not live** — the shell history file was read once at
+  startup, so commands run during the session never showed up. The pane now
+  re-reads the file while it is open (History mode + sidebar visible, at most once
+  per second), so new commands appear without a restart.
+
 ## [0.3.1] — 2026-11-30
 
 ### Fixed

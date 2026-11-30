@@ -5740,6 +5740,17 @@ impl TermApp {
                         Some((*id, *rect, Arc::clone(&view.screen)))
                     })
                     .collect();
+                // Any pane takes the keyboard on click, not just the focused one.
+                for (id, rect) in &rects {
+                    let hit = ui.interact(
+                        pane_grid(*rect),
+                        ui.id().with(("pane", *id)),
+                        egui::Sense::click(),
+                    );
+                    if hit.clicked() {
+                        self.tabs[self.active].active_pane = *id;
+                    }
+                }
                 for (id, rect, screen) in &screens {
                     let grid = pane_grid(*rect);
                     let guard = screen.lock().unwrap();

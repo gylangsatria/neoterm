@@ -3,6 +3,18 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [0.3.3] — 2026-11-30
+
+### Fixed
+
+- **SSH typing felt laggy** — the TCP socket ran with Nagle's algorithm on, so
+  every keystroke was a small write held until the previous packet was ACKed
+  (~40 ms per key with the server's delayed ACK). NeoTerm connects through
+  `russh`'s `connect_stream`, which skips the `set_nodelay` that `client::connect`
+  does, so the option was never applied. `transport` now sets `TCP_NODELAY` on
+  the direct socket; shell and SFTP both go through it, and jump-host hops reuse
+  that socket.
+
 ## [0.3.2] — 2026-11-30
 
 ### Fixed

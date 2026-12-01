@@ -5,6 +5,20 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [0.3.3] — 2026-11-30
 
+### Added
+
+- **Tab context menu and drag reorder** — right-clicking a tab opens Duplicate /
+  Rename / Move left / Move right / Close. A renamed tab keeps its name (later
+  OSC 177 title updates no longer overwrite it). Tabs can also be dragged left or
+  right to reorder, with a drop marker showing where the tab will land.
+
+### Changed
+
+- **The `+` button opens a shell directly** — in a local-shell window it spawns a
+  new shell tab in the active directory (same as `Ctrl+Shift+T`) instead of always
+  showing the SSH/telnet/new-session dialog. In an SSH or telnet window, where
+  there is no local shell to spawn, it still opens that dialog.
+
 ### Fixed
 
 - **SSH typing felt laggy** — the TCP socket ran with Nagle's algorithm on, so

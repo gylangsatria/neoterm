@@ -94,6 +94,7 @@ pub enum L {
     SaveSettingsFailed,
     TabBarTooltip,
     NewTabTooltip,
+    NewSessionTooltip,
     Sessions,
     NewSession,
     SessionsUnavailable,
@@ -260,11 +261,16 @@ pub enum L {
     NewFileHint,
     FileCreatedIn,
     CreateFileFailed,
+    Duplicate,
+    MoveLeft,
+    MoveRight,
+    CloseTab,
+    RenameTab,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 193] = [
+static EN_ID: [(&str, &str); 199] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -291,7 +297,8 @@ static EN_ID: [(&str, &str); 193] = [
     ("Settings saved", "Pengaturan disimpan"),
     ("Settings not saved: ", "Pengaturan gagal disimpan: "),
     ("show/hide sidebar (Ctrl+Shift+B)", "tampilkan/sembunyikan sidebar (Ctrl+Shift+B)"),
-    ("New session (same as + New in the sidebar)", "Sesi baru (sama seperti + Baru di sidebar)"),
+    ("New shell tab (Ctrl+Shift+T)", "Tab shell baru (Ctrl+Shift+T)"),
+    ("New session", "Sesi baru"),
     ("Sessions", "Sesi"),
     ("＋ New", "＋ Baru"),
     ("Opening new sessions is not available in this window.", "Membuka sesi baru tidak tersedia di jendela ini."),
@@ -458,6 +465,11 @@ static EN_ID: [(&str, &str); 193] = [
     ("new file name", "nama file baru"),
     ("file {} created in {}", "file {} dibuat di {}"),
     ("create file failed: {}", "gagal membuat file: {}"),
+    ("Duplicate", "Duplikat"),
+    ("Move left", "Geser kiri"),
+    ("Move right", "Geser kanan"),
+    ("Close tab", "Tutup tab"),
+    ("Rename Tab", "Ubah Nama Tab"),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -551,7 +563,7 @@ mod tests {
     #[test]
     fn every_key_indexes_its_own_row() {
         // `L` is a positional index into `EN_ID`; a mismatch swaps two dialogs' strings.
-        let count = L::CreateFileFailed as usize + 1;
+        let count = L::RenameTab as usize + 1;
         assert_eq!(count, EN_ID.len(), "L dan EN_ID tidak sejajar");
         assert_eq!(t(Lang::En, L::Upload), "Upload");
         assert_eq!(t(Lang::En, L::Download), "Download");

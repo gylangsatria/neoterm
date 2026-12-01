@@ -997,6 +997,14 @@ impl View {
     }
 }
 
+/// One context-menu / drag action on a tab.
+enum TabAction {
+    Duplicate(usize),
+    Rename(usize),
+    Move(usize, isize),
+    Close(usize),
+}
+
 /// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
 struct Tab {
     /// Pane tree over `views`; one pane per view.
@@ -1005,6 +1013,10 @@ struct Tab {
     /// Pane id holding the keyboard; kept in sync with `Layout` (it survives a close).
     active_pane: usize,
     title: String,
+    /// User renamed the tab, so an OSC title update must not overwrite it.
+    title_locked: bool,
+    /// Saved entry this tab was opened from, for `Duplicate`; `None` for the CLI tab.
+    origin: Option<crate::session::store::StoredSession>,
     /// SFTP client for the remote Explorer pane (`None` until opened / for Shell tabs).
     remote: Option<Arc<crate::sftp::Sftp>>,
     /// Remote pane state: path, entries, error, loaded flag.
@@ -1020,7 +1032,12 @@ struct Tab {
 
 impl Tab {
     /// Wrap a session; `sftp` is `Some` for SSH entries that asked for a remote pane.
-    fn new(session: Box<dyn Session>, sftp: Option<crate::sftp::Sftp>, title: String) -> Self {
+    fn new(
+        session: Box<dyn Session>,
+        sftp: Option<crate::sftp::Sftp>,
+        title: String,
+        origin: Option<crate::session::store::StoredSession>,
+    ) -> Self {
         let remote = sftp.map(Arc::new);
         let queue = remote.as_ref().map(|client| {
             let queue = Arc::new(crate::sftp::Queue::new());
@@ -1034,6 +1051,8 @@ impl Tab {
             views: vec![View::new(0, session)],
             active_pane: 0,
             title,
+            title_locked: false,
+            origin,
             remote,
             remote_path: ".".to_owned(),
             remote_entries: Vec::new(),
@@ -1145,6 +1164,8 @@ struct TermApp {
     session_spawn: Option<SessionSpawn>,
     /// Session handshake running on a worker thread: `(label, result)`, polled each frame.
     session_opening: Option<mpsc::Receiver<(String, Result<Opened, String>)>>,
+    /// Saved entry behind `session_opening`, so the finished tab can keep it for `Duplicate`.
+    opening_origin: Option<crate::session::store::StoredSession>,
     /// Add/edit form for a saved session; `None` = the form is closed.
     session_form: Option<SessionForm>,
     /// Session whose password was not sealed; kept for this run.
@@ -1171,6 +1192,9 @@ struct TermApp {
     /// Pane rename buffer (`Mux.RenamePane`): the header text being edited.
     pane_rename: Option<String>,
     pane_error: Option<String>,
+    /// Tab rename dialog: `(tab index, buffer)`; `None` = closed.
+    tab_rename: Option<(usize, String)>,
+    tab_error: Option<String>,
     delete_form: Option<DeleteForm>,
     new_folder_form: Option<NewFolderForm>,
     /// Permissions dialog (`chmod`) for one remote entry.
@@ -1474,12 +1498,75 @@ impl TermApp {
         };
         match spawn(self.active_cwd()) {
             Ok(session) => {
-                self.tabs.push(Tab::new(session, None, String::new()));
+                self.tabs.push(Tab::new(session, None, String::new(), None));
                 self.active = self.tabs.len() - 1;
             }
             Err(error) => eprintln!("neoterm: tab baru gagal: {error}"),
         }
         ctx.request_repaint();
+    }
+
+    /// Re-open a tab's saved entry as a new tab; a local shell tab just copies its cwd.
+    fn duplicate_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if let Some(origin) = tab.origin.clone() {
+            self.open_session(&origin);
+            return;
+        }
+        // CLI / split-spawned tab with no saved entry: a fresh shell in the same directory.
+        let cwd = tab
+            .views
+            .first()
+            .map(|view| view.screen.lock().unwrap().events().cwd())
+            .filter(|cwd| !cwd.is_empty());
+        let Some(spawn) = &self.spawn else {
+            return;
+        };
+        match spawn(cwd) {
+            Ok(session) => {
+                self.tabs
+                    .insert(index + 1, Tab::new(session, None, String::new(), None));
+                self.active = index + 1;
+            }
+            Err(error) => eprintln!("neoterm: duplikat tab gagal: {error}"),
+        }
+    }
+
+    /// Move tab `index` to position `to` (drag reorder); the active tab follows.
+    fn reorder_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.active;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        };
+    }
+
+    /// Move tab `index` by `step` (`-1` left, `+1` right); the active tab follows it.
+    fn move_tab(&mut self, index: usize, step: isize) {
+        let target = index as isize + step;
+        if index >= self.tabs.len() || target < 0 || target >= self.tabs.len() as isize {
+            return;
+        }
+        let target = target as usize;
+        self.tabs.swap(index, target);
+        // Keep the view on the tab the user just dragged.
+        if self.active == index {
+            self.active = target;
+        } else if self.active == target {
+            self.active = index;
+        }
     }
 
     /// Close tab `index`; closing the last tab closes the window.
@@ -2495,15 +2582,69 @@ impl TermApp {
                     }
 
                     let (mut select, mut close) = (None, None);
+                    let mut action: Option<TabAction> = None;
+                    let mut drop_at: Option<(usize, usize)> = None;
                     for (index, tab) in self.tabs.iter().enumerate() {
                         let label = if tab.title.is_empty() {
                             format!("{}: shell", index + 1)
                         } else {
                             tab.title.clone()
                         };
-                        if ui.selectable_label(index == self.active, label).clicked() {
+                        let response = ui.add(
+                            egui::Button::selectable(index == self.active, label)
+                                .sense(egui::Sense::click_and_drag()),
+                        );
+                        // Draft reorder: a line marks where the dragged tab would land.
+                        if response
+                            .dnd_hover_payload::<usize>()
+                            .is_some_and(|from| *from != index)
+                        {
+                            ui.painter().vline(
+                                response.rect.left(),
+                                response.rect.y_range(),
+                                Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                            );
+                        }
+                        if let Some(from) = response.dnd_release_payload::<usize>() {
+                            drop_at = Some((*from, index));
+                        }
+                        response.dnd_set_drag_payload(index);
+                        if response.clicked() {
                             select = Some(index);
                         }
+                        response.context_menu(|ui| {
+                            if ui.button(t(lang, L::Duplicate)).clicked() {
+                                action = Some(TabAction::Duplicate(index));
+                                ui.close();
+                            }
+                            if ui.button(t(lang, L::RenameTab)).clicked() {
+                                action = Some(TabAction::Rename(index));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(index > 0, egui::Button::new(t(lang, L::MoveLeft)))
+                                .clicked()
+                            {
+                                action = Some(TabAction::Move(index, -1));
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    index + 1 < self.tabs.len(),
+                                    egui::Button::new(t(lang, L::MoveRight)),
+                                )
+                                .clicked()
+                            {
+                                action = Some(TabAction::Move(index, 1));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(t(lang, L::CloseTab)).clicked() {
+                                action = Some(TabAction::Close(index));
+                                ui.close();
+                            }
+                        });
                         if self.tabs.len() > 1 {
                             let (rect, response) =
                                 ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
@@ -2528,10 +2669,19 @@ impl TermApp {
 
                     if self.session_spawn.is_some()
                         && icon_button(ui, Icon::Plus, false, 13.0)
-                            .on_hover_text(t(lang, L::NewTabTooltip))
+                            .on_hover_text(if self.spawn.is_some() {
+                                t(lang, L::NewTabTooltip)
+                            } else {
+                                t(lang, L::NewSessionTooltip)
+                            })
                             .clicked()
                     {
-                        self.open_new_session_form();
+                        // Shell windows open a shell straight away; SSH/telnet windows open the dialog.
+                        if self.spawn.is_some() {
+                            self.new_tab(ctx);
+                        } else {
+                            self.open_new_session_form();
+                        }
                     }
 
                     if icon_button(ui, Icon::SplitVertical, false, 13.0)
@@ -2546,6 +2696,19 @@ impl TermApp {
                     }
                     if let Some(index) = close {
                         self.close_tab(index, ctx);
+                    }
+                    if let Some((from, to)) = drop_at {
+                        self.reorder_tab(from, to);
+                    }
+                    match action {
+                        Some(TabAction::Duplicate(index)) => self.duplicate_tab(index),
+                        Some(TabAction::Rename(index)) => {
+                            self.tab_rename = Some((index, self.tabs[index].title.clone()));
+                            self.tab_error = None;
+                        }
+                        Some(TabAction::Move(index, step)) => self.move_tab(index, step),
+                        Some(TabAction::Close(index)) => self.close_tab(index, ctx),
+                        None => {}
                     }
                 });
             });
@@ -2911,6 +3074,7 @@ impl TermApp {
         };
         let label = session.label.clone();
         let status = crate::lang::fill(self.lang, L::ConnectingTo, &[&label]);
+        self.opening_origin = Some(session.clone());
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send((label, session_spawn(&session, cwd)));
@@ -2927,14 +3091,20 @@ impl TermApp {
         match receiver.try_recv() {
             Ok((label, Ok(opened))) => {
                 self.session_opening = None;
-                self.tabs.push(Tab::new(opened.session, opened.sftp, label));
+                let origin = self.opening_origin.take();
+                self.tabs
+                    .push(Tab::new(opened.session, opened.sftp, label, origin));
                 self.active = self.tabs.len() - 1;
             }
             Ok((label, Err(error))) => {
                 self.session_opening = None;
+                self.opening_origin = None;
                 self.show_status(&format!("{label}: {error}"));
             }
-            Err(mpsc::TryRecvError::Disconnected) => self.session_opening = None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.session_opening = None;
+                self.opening_origin = None;
+            }
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint(),
         }
     }
@@ -4245,6 +4415,64 @@ impl TermApp {
         self.pane_error = None;
     }
 
+    /// Rename a tab from its context menu; the new name sticks (OSC title is ignored).
+    fn tab_rename_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some((index, mut name)) = self.tab_rename.clone() else {
+            return;
+        };
+        let mut submit = false;
+        let error = self.tab_error.clone();
+        egui::Window::new(t(lang, L::RenameTab))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
+                field.request_focus();
+                if let Some(error) = &error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.tab_rename = None;
+                        }
+                    });
+                });
+                let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                if escape {
+                    self.tab_rename = None;
+                } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+            });
+        if !submit {
+            if self.tab_rename.is_some() {
+                self.tab_rename = Some((index, name));
+                self.tab_error = error;
+            }
+            return;
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.tab_rename = Some((index, name));
+            self.tab_error = Some(t(lang, L::NameInvalid).to_owned());
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.title = trimmed.to_owned();
+            tab.title_locked = true;
+        }
+        self.tab_rename = None;
+        self.tab_error = None;
+    }
+
     /// New-folder / new-file dialog: one name inside the folder the pane shows.
     fn new_folder_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
@@ -5059,6 +5287,7 @@ impl TermApp {
             || self.download_form.is_some()
             || self.rename_form.is_some()
             || self.pane_rename.is_some()
+            || self.tab_rename.is_some()
             || self.delete_form.is_some()
             || self.new_folder_form.is_some()
             || self.picker.is_some()
@@ -5095,7 +5324,7 @@ impl TermApp {
         if let Ok(value) = std::env::var("NEOTERM_SIDEBAR") {
             settings.sidebar = value != "0";
         }
-        let tabs = vec![Tab::new(session, None, String::new())];
+        let tabs = vec![Tab::new(session, None, String::new(), None)];
         // Engine + menubar are built once; a broken config is skipped, the GUI keeps running.
         let (statusbar, menubar) = match Registry::bundled() {
             Ok(registry) => {
@@ -5194,6 +5423,7 @@ impl TermApp {
             history_at: Instant::now(),
             session_spawn,
             session_opening: None,
+            opening_origin: None,
             session_form: None,
             pending_password: None,
             pending_paste: None,
@@ -5216,6 +5446,8 @@ impl TermApp {
             rename_form: None,
             pane_rename: None,
             pane_error: None,
+            tab_rename: None,
+            tab_error: None,
             delete_form: None,
             new_folder_form: None,
             chmod_form: None,
@@ -5534,7 +5766,10 @@ impl eframe::App for TermApp {
             let screen = self.screen();
             (screen.mode(), screen.events().title())
         };
-        if title != self.tabs[self.active].title && !title.is_empty() {
+        if !self.tabs[self.active].title_locked
+            && title != self.tabs[self.active].title
+            && !title.is_empty()
+        {
             self.tabs[self.active].title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
@@ -5610,6 +5845,7 @@ impl eframe::App for TermApp {
         self.new_folder_dialog(ctx);
         self.chmod_dialog(ctx);
         self.pane_rename_dialog(ctx);
+        self.tab_rename_dialog(ctx);
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {

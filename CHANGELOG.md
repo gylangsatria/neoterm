@@ -3,6 +3,18 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [0.3.4] — 2026-12-01
+
+### Fixed
+
+- **Sidebar History pane still looked frozen** — the pane already re-read the
+  history file, but `bash` keeps history in memory and only writes
+  `~/.bash_history` when the shell exits, so the file never changed during a
+  session. New shell tabs now spawn `bash` with a `PROMPT_COMMAND` that runs
+  `history -a` on every prompt, so the file is appended live. An existing
+  `PROMPT_COMMAND` is composed with, not overwritten (bash-preexec reads it back
+  at startup), and `zsh`/`fish`, which already write live, are left untouched.
+
 ## [0.3.3] — 2026-11-30
 
 ### Added

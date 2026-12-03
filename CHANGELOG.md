@@ -12,7 +12,8 @@ Versioning follows [SemVer](https://semver.org/).
   and the tab shows the same. The branch is read from `.git/HEAD` while walking up
   from the cwd (no `git` subprocess), caching per pane until the cwd changes; a
   detached HEAD falls back to the short hash, and `.git` as a file (worktrees,
-  submodules) is followed.
+  submodules) is followed. The cwd comes from OSC 7 when the shell sends one, else
+  from `/proc/<pid>/cwd`, so it works with a stock `bash` that sends no OSC 7.
 
 - **Right-click pastes** — right-clicking the grid pastes the clipboard, like most
   terminals. It reuses the same paste path as `Ctrl+Shift+V`, so the alt-screen

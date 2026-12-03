@@ -122,6 +122,14 @@ impl LocalSession {
         Arc::clone(self.screen.as_ref().expect("screen sudah diambil"))
     }
 
+    /// Child's working directory from `/proc/<pid>/cwd`; the fallback when the shell sends no OSC 7.
+    pub fn cwd(&self) -> Option<String> {
+        let pid = self.child.process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
     /// Wait for the process; `false` on timeout.
     pub fn wait(&mut self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
@@ -175,6 +183,10 @@ impl crate::session::Session for LocalSession {
     fn poll_exit(&mut self) -> bool {
         LocalSession::poll_exit(self)
     }
+
+    fn cwd(&self) -> Option<String> {
+        LocalSession::cwd(self)
+    }
 }
 
 impl Drop for LocalSession {
@@ -185,7 +197,7 @@ impl Drop for LocalSession {
 
 #[cfg(test)]
 mod tests {
-    use super::live_history_env;
+    use super::*;
 
     #[test]
     fn history_flush_only_touches_bash() {
@@ -212,5 +224,24 @@ mod tests {
             live_history_env("bash", Some("")).as_deref(),
             Some("history -a")
         );
+    }
+
+    /// bash sends no OSC 7, so the header's cwd comes from `/proc`; that path is checked here.
+    #[test]
+    fn cwd_falls_back_to_proc_for_a_local_shell() {
+        let want = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let session = LocalSession::spawn(
+            "sh",
+            &["-c".to_owned(), format!("cd {}; sleep 3", want.display())],
+            80,
+            24,
+            None,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let got = session
+            .cwd()
+            .and_then(|cwd| std::fs::canonicalize(cwd).ok());
+        assert_eq!(got, Some(want));
     }
 }

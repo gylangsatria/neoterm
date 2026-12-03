@@ -1089,10 +1089,16 @@ impl Tab {
         self.view_mut(id).expect("pane aktif tanpa view")
     }
 
-    /// Pane's shell cwd (OSC 7) plus its git branch, cached until that cwd changes.
+    /// Pane's cwd plus its git branch, cached until that cwd changes.
     fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
+        // OSC 7 when the shell sends one, else the PTY's `/proc` cwd (bash sends nothing).
         let cwd = self.view(id).map_or(String::new(), |view| {
-            view.screen.lock().unwrap().events().cwd()
+            let osc = view.screen.lock().unwrap().events().cwd();
+            if osc.is_empty() {
+                view.session.cwd().unwrap_or_default()
+            } else {
+                osc
+            }
         });
         if let Some((cached, branch)) = self.git.get(&id)
             && *cached == cwd

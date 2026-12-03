@@ -5,9 +5,21 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::term::Screen;
+
+/// `PROMPT_COMMAND` that flushes bash history every prompt; composed with, not over, any existing one.
+fn live_history_env(program: &str, existing: Option<&str>) -> Option<String> {
+    let name = std::path::Path::new(program).file_name()?.to_str()?;
+    if name != "bash" {
+        return None;
+    }
+    Some(match existing {
+        Some(current) if !current.is_empty() => format!("{current}; history -a"),
+        _ => "history -a".to_owned(),
+    })
+}
 
 pub struct LocalSession {
     master: Box<dyn MasterPty>,
@@ -35,6 +47,10 @@ impl LocalSession {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.env("TERM", "xterm-256color");
+        let existing = std::env::var("PROMPT_COMMAND").ok();
+        if let Some(value) = live_history_env(program, existing.as_deref()) {
+            command.env("PROMPT_COMMAND", value);
+        }
         if let Some(path) = cwd {
             command.cwd(path);
         }
@@ -86,16 +102,32 @@ impl LocalSession {
     }
 
     pub fn resize(&mut self, columns: u16, rows: u16) -> Result<(), Box<dyn std::error::Error>> {
-        let size = PtySize { rows, cols: columns, pixel_width: 0, pixel_height: 0 };
+        let size = PtySize {
+            rows,
+            cols: columns,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
         self.master.resize(size)?;
         if let Some(screen) = &self.screen {
-            screen.lock().unwrap().resize(columns as usize, rows as usize);
+            screen
+                .lock()
+                .unwrap()
+                .resize(columns as usize, rows as usize);
         }
         Ok(())
     }
 
     pub fn screen(&self) -> Arc<Mutex<Screen>> {
         Arc::clone(self.screen.as_ref().expect("screen sudah diambil"))
+    }
+
+    /// Child's working directory from `/proc/<pid>/cwd`; the fallback when the shell sends no OSC 7.
+    pub fn cwd(&self) -> Option<String> {
+        let pid = self.child.process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     /// Wait for the process; `false` on timeout.
@@ -151,10 +183,65 @@ impl crate::session::Session for LocalSession {
     fn poll_exit(&mut self) -> bool {
         LocalSession::poll_exit(self)
     }
+
+    fn cwd(&self) -> Option<String> {
+        LocalSession::cwd(self)
+    }
 }
 
 impl Drop for LocalSession {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_flush_only_touches_bash() {
+        assert_eq!(
+            live_history_env("bash", None).as_deref(),
+            Some("history -a")
+        );
+        assert_eq!(
+            live_history_env("/bin/bash", None).as_deref(),
+            Some("history -a")
+        );
+        // A shell that already writes live is left alone.
+        assert_eq!(live_history_env("zsh", None), None);
+        assert_eq!(live_history_env("fish", None), None);
+    }
+
+    #[test]
+    fn history_flush_composes_with_an_existing_prompt_command() {
+        assert_eq!(
+            live_history_env("bash", Some("__bp_install")).as_deref(),
+            Some("__bp_install; history -a")
+        );
+        assert_eq!(
+            live_history_env("bash", Some("")).as_deref(),
+            Some("history -a")
+        );
+    }
+
+    /// bash sends no OSC 7, so the header's cwd comes from `/proc`; that path is checked here.
+    #[test]
+    fn cwd_falls_back_to_proc_for_a_local_shell() {
+        let want = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let session = LocalSession::spawn(
+            "sh",
+            &["-c".to_owned(), format!("cd {}; sleep 3", want.display())],
+            80,
+            24,
+            None,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let got = session
+            .cwd()
+            .and_then(|cwd| std::fs::canonicalize(cwd).ok());
+        assert_eq!(got, Some(want));
     }
 }

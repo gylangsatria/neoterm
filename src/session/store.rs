@@ -109,16 +109,17 @@ impl Profile {
         sessions: &mut [StoredSession],
         password: &str,
     ) -> Result<(), BoxError> {
+        let key = self.key_for(password);
         for session in sessions.iter_mut() {
             if !session.password.is_empty() {
                 let path = session.secret_path();
-                self.save_secret(&path, password, &session.password)?;
+                self.save_secret_keyed(&path, &key, &session.password)?;
                 // ponytail: only the path lands in JSON, so readers know a password exists without plaintext.
                 session.password = format!("{{cipher}}{path}");
             }
             if !session.key_passphrase.is_empty() {
                 let path = format!("terminal/session.{}.keypassphrase", session.uuid);
-                self.save_secret(&path, password, &session.key_passphrase)?;
+                self.save_secret_keyed(&path, &key, &session.key_passphrase)?;
                 session.key_passphrase = format!("{{cipher}}{path}");
             }
         }
@@ -127,13 +128,14 @@ impl Profile {
 
     /// Write decrypted passwords back into `sessions`; a missing blob or wrong key is skipped.
     pub fn unseal_secrets(&self, sessions: &mut [StoredSession], password: &str) {
+        let key = self.key_for(password);
         for session in sessions.iter_mut() {
             for field in [&mut session.password, &mut session.key_passphrase] {
                 let Some(path) = field.strip_prefix("{cipher}") else {
                     continue;
                 };
                 let path = path.to_owned();
-                if let Ok(plaintext) = self.load_secret(&path, password) {
+                if let Ok(plaintext) = self.load_secret_keyed(&path, &key) {
                     *field = plaintext;
                 }
             }
@@ -155,12 +157,13 @@ impl Profile {
         passwords: &mut [StoredPassword],
         password: &str,
     ) -> Result<(), BoxError> {
+        let key = self.key_for(password);
         for entry in passwords.iter_mut() {
             if entry.password.is_empty() {
                 continue;
             }
             let path = entry.secret_path();
-            self.save_secret(&path, password, &entry.password)?;
+            self.save_secret_keyed(&path, &key, &entry.password)?;
             entry.password = format!("{{cipher}}{path}");
         }
         Ok(())
@@ -168,12 +171,13 @@ impl Profile {
 
     /// Fill in plaintext passwords; entries whose blob is missing/undecryptable keep the marker.
     pub fn unseal_passwords(&self, passwords: &mut [StoredPassword], password: &str) {
+        let key = self.key_for(password);
         for entry in passwords.iter_mut() {
             let Some(path) = entry.password.strip_prefix("{cipher}") else {
                 continue;
             };
             let path = path.to_owned();
-            if let Ok(plaintext) = self.load_secret(&path, password) {
+            if let Ok(plaintext) = self.load_secret_keyed(&path, &key) {
                 entry.password = plaintext;
             }
         }
@@ -330,10 +334,19 @@ impl Profile {
 
     /// Write `path` (profile-relative) as `base64(IV || ciphertext)` keyed by the master password.
     pub fn save_secret(&self, path: &str, password: &str, plaintext: &str) -> Result<(), BoxError> {
-        let key = self.key_for(password);
+        self.save_secret_keyed(path, &self.key_for(password), plaintext)
+    }
+
+    /// `save_secret` with the AES key already derived (one PBKDF2 for a whole batch).
+    fn save_secret_keyed(
+        &self,
+        path: &str,
+        key: &[u8; AES_KEY_LEN],
+        plaintext: &str,
+    ) -> Result<(), BoxError> {
         let mut iv = [0u8; IV_LEN];
         rand::fill(iv.as_mut_slice());
-        let ciphertext = Encryptor::<Aes256>::new(&key.into(), &iv.into())
+        let ciphertext = Encryptor::<Aes256>::new(&(*key).into(), &iv.into())
             .encrypt_padded_vec::<Pkcs7>(plaintext.as_bytes());
         let mut blob = iv.to_vec();
         blob.extend_from_slice(&ciphertext);
@@ -347,14 +360,18 @@ impl Profile {
 
     /// Read + decrypt `path`; a wrong password is an `Err`, never a panic.
     pub fn load_secret(&self, path: &str, password: &str) -> Result<String, BoxError> {
-        let key = self.key_for(password);
+        self.load_secret_keyed(path, &self.key_for(password))
+    }
+
+    /// `load_secret` with the AES key already derived (one PBKDF2 for a whole batch).
+    fn load_secret_keyed(&self, path: &str, key: &[u8; AES_KEY_LEN]) -> Result<String, BoxError> {
         let raw = B64.decode(std::fs::read_to_string(self.root.join(path))?.trim())?;
         if raw.len() <= IV_LEN {
             return Err("blob rahasia terlalu pendek".into());
         }
         let (iv, ciphertext) = raw.split_at(IV_LEN);
         let iv: [u8; IV_LEN] = iv.try_into()?;
-        let plaintext = Decryptor::<Aes256>::new(&key.into(), &iv.into())
+        let plaintext = Decryptor::<Aes256>::new(&(*key).into(), &iv.into())
             .decrypt_padded_vec::<Pkcs7>(ciphertext)
             .map_err(|_| "master password salah atau data rusak")?;
         String::from_utf8(plaintext).map_err(Into::into)

@@ -43,7 +43,9 @@ impl LockState {
                 profile.name
             );
         }
-        let unlocked = !locked || profile.verify_master_password(password);
+        // Empty password = interactive unlock, so skip the (pointless) 100k-iteration check here.
+        let unlocked =
+            !locked || (!password.is_empty() && profile.verify_master_password(password));
         Self {
             unlocked,
             master: if unlocked {
@@ -997,6 +999,14 @@ impl View {
     }
 }
 
+/// One context-menu / drag action on a tab.
+enum TabAction {
+    Duplicate(usize),
+    Rename(usize),
+    Move(usize, isize),
+    Close(usize),
+}
+
 /// One tab: a session + its own grid (M6 tabs); SSH tabs may carry an SFTP pane.
 struct Tab {
     /// Pane tree over `views`; one pane per view.
@@ -1005,6 +1015,10 @@ struct Tab {
     /// Pane id holding the keyboard; kept in sync with `Layout` (it survives a close).
     active_pane: usize,
     title: String,
+    /// User renamed the tab, so an OSC title update must not overwrite it.
+    title_locked: bool,
+    /// Saved entry this tab was opened from, for `Duplicate`; `None` for the CLI tab.
+    origin: Option<crate::session::store::StoredSession>,
     /// SFTP client for the remote Explorer pane (`None` until opened / for Shell tabs).
     remote: Option<Arc<crate::sftp::Sftp>>,
     /// Remote pane state: path, entries, error, loaded flag.
@@ -1016,11 +1030,18 @@ struct Tab {
     remote_folder: String,
     /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
     queue: Option<Arc<crate::sftp::Queue>>,
+    /// Per pane: the cwd the branch was resolved for, plus that branch (`None` = not a repo).
+    git: BTreeMap<usize, (String, Option<String>)>,
 }
 
 impl Tab {
     /// Wrap a session; `sftp` is `Some` for SSH entries that asked for a remote pane.
-    fn new(session: Box<dyn Session>, sftp: Option<crate::sftp::Sftp>, title: String) -> Self {
+    fn new(
+        session: Box<dyn Session>,
+        sftp: Option<crate::sftp::Sftp>,
+        title: String,
+        origin: Option<crate::session::store::StoredSession>,
+    ) -> Self {
         let remote = sftp.map(Arc::new);
         let queue = remote.as_ref().map(|client| {
             let queue = Arc::new(crate::sftp::Queue::new());
@@ -1034,6 +1055,8 @@ impl Tab {
             views: vec![View::new(0, session)],
             active_pane: 0,
             title,
+            title_locked: false,
+            origin,
             remote,
             remote_path: ".".to_owned(),
             remote_entries: Vec::new(),
@@ -1041,6 +1064,7 @@ impl Tab {
             remote_loaded: false,
             remote_folder: ".".to_owned(),
             queue,
+            git: BTreeMap::new(),
         }
     }
 
@@ -1065,6 +1089,27 @@ impl Tab {
         }
         let id = self.active_pane;
         self.view_mut(id).expect("pane aktif tanpa view")
+    }
+
+    /// Pane's cwd plus its git branch, cached until that cwd changes.
+    fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
+        // OSC 7 when the shell sends one, else the PTY's `/proc` cwd (bash sends nothing).
+        let cwd = self.view(id).map_or(String::new(), |view| {
+            let osc = view.screen.lock().unwrap().events().cwd();
+            if osc.is_empty() {
+                view.session.cwd().unwrap_or_default()
+            } else {
+                osc
+            }
+        });
+        if let Some((cached, branch)) = self.git.get(&id)
+            && *cached == cwd
+        {
+            return (cwd, branch.clone());
+        }
+        let branch = crate::git::branch(&cwd);
+        self.git.insert(id, (cwd.clone(), branch.clone()));
+        (cwd, branch)
     }
 }
 
@@ -1139,10 +1184,14 @@ struct TermApp {
     /// Command history (from the shell history file) + filter query.
     history: Vec<String>,
     history_query: String,
+    /// Last history reload; the pane re-reads the file while it is open.
+    history_at: Instant,
     /// Opens a saved session as a new tab; `None` when the app cannot connect out.
     session_spawn: Option<SessionSpawn>,
     /// Session handshake running on a worker thread: `(label, result)`, polled each frame.
     session_opening: Option<mpsc::Receiver<(String, Result<Opened, String>)>>,
+    /// Saved entry behind `session_opening`, so the finished tab can keep it for `Duplicate`.
+    opening_origin: Option<crate::session::store::StoredSession>,
     /// Add/edit form for a saved session; `None` = the form is closed.
     session_form: Option<SessionForm>,
     /// Session whose password was not sealed; kept for this run.
@@ -1169,6 +1218,9 @@ struct TermApp {
     /// Pane rename buffer (`Mux.RenamePane`): the header text being edited.
     pane_rename: Option<String>,
     pane_error: Option<String>,
+    /// Tab rename dialog: `(tab index, buffer)`; `None` = closed.
+    tab_rename: Option<(usize, String)>,
+    tab_error: Option<String>,
     delete_form: Option<DeleteForm>,
     new_folder_form: Option<NewFolderForm>,
     /// Permissions dialog (`chmod`) for one remote entry.
@@ -1472,12 +1524,75 @@ impl TermApp {
         };
         match spawn(self.active_cwd()) {
             Ok(session) => {
-                self.tabs.push(Tab::new(session, None, String::new()));
+                self.tabs.push(Tab::new(session, None, String::new(), None));
                 self.active = self.tabs.len() - 1;
             }
             Err(error) => eprintln!("neoterm: tab baru gagal: {error}"),
         }
         ctx.request_repaint();
+    }
+
+    /// Re-open a tab's saved entry as a new tab; a local shell tab just copies its cwd.
+    fn duplicate_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if let Some(origin) = tab.origin.clone() {
+            self.open_session(&origin);
+            return;
+        }
+        // CLI / split-spawned tab with no saved entry: a fresh shell in the same directory.
+        let cwd = tab
+            .views
+            .first()
+            .map(|view| view.screen.lock().unwrap().events().cwd())
+            .filter(|cwd| !cwd.is_empty());
+        let Some(spawn) = &self.spawn else {
+            return;
+        };
+        match spawn(cwd) {
+            Ok(session) => {
+                self.tabs
+                    .insert(index + 1, Tab::new(session, None, String::new(), None));
+                self.active = index + 1;
+            }
+            Err(error) => eprintln!("neoterm: duplikat tab gagal: {error}"),
+        }
+    }
+
+    /// Move tab `index` to position `to` (drag reorder); the active tab follows.
+    fn reorder_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.active;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        };
+    }
+
+    /// Move tab `index` by `step` (`-1` left, `+1` right); the active tab follows it.
+    fn move_tab(&mut self, index: usize, step: isize) {
+        let target = index as isize + step;
+        if index >= self.tabs.len() || target < 0 || target >= self.tabs.len() as isize {
+            return;
+        }
+        let target = target as usize;
+        self.tabs.swap(index, target);
+        // Keep the view on the tab the user just dragged.
+        if self.active == index {
+            self.active = target;
+        } else if self.active == target {
+            self.active = index;
+        }
     }
 
     /// Close tab `index`; closing the last tab closes the window.
@@ -2424,6 +2539,17 @@ impl TermApp {
         let _ = self.session().write(&paste_bytes(text, mode));
     }
 
+    /// Auto-copy-on-select: mirror the selection into both X11 selections.
+    fn copy_selection(&self) {
+        if !self.settings.copy_on_select {
+            return;
+        }
+        if let Some(text) = self.screen().selection_text() {
+            clipboard_write(&text, true);
+            clipboard_write(&text, false);
+        }
+    }
+
     /// Confirm dialog for an alt-screen paste; Enter = paste, Esc = cancel.
     fn paste_dialog(&mut self, ctx: &egui::Context) {
         let Some(text) = self.pending_paste.clone() else {
@@ -2477,6 +2603,13 @@ impl TermApp {
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let chrome = self.palette.chrome();
+        // Resolve every tab's branch up front: the closure below only gets `&self.tabs`.
+        let branches: Vec<Option<String>> = (0..self.tabs.len())
+            .map(|index| {
+                let pane = self.tabs[index].active_pane;
+                self.tabs[index].cwd_and_branch(pane).1
+            })
+            .collect();
 
         egui::TopBottomPanel::top("tabs")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
@@ -2493,15 +2626,72 @@ impl TermApp {
                     }
 
                     let (mut select, mut close) = (None, None);
+                    let mut action: Option<TabAction> = None;
+                    let mut drop_at: Option<(usize, usize)> = None;
                     for (index, tab) in self.tabs.iter().enumerate() {
-                        let label = if tab.title.is_empty() {
+                        let mut label = if tab.title.is_empty() {
                             format!("{}: shell", index + 1)
                         } else {
                             tab.title.clone()
                         };
-                        if ui.selectable_label(index == self.active, label).clicked() {
+                        if let Some(branch) = branches.get(index).and_then(Option::as_deref) {
+                            label.push_str(&format!(" ({branch})"));
+                        }
+                        let response = ui.add(
+                            egui::Button::selectable(index == self.active, label)
+                                .sense(egui::Sense::click_and_drag()),
+                        );
+                        // Draft reorder: a line marks where the dragged tab would land.
+                        if response
+                            .dnd_hover_payload::<usize>()
+                            .is_some_and(|from| *from != index)
+                        {
+                            ui.painter().vline(
+                                response.rect.left(),
+                                response.rect.y_range(),
+                                Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                            );
+                        }
+                        if let Some(from) = response.dnd_release_payload::<usize>() {
+                            drop_at = Some((*from, index));
+                        }
+                        response.dnd_set_drag_payload(index);
+                        if response.clicked() {
                             select = Some(index);
                         }
+                        response.context_menu(|ui| {
+                            if ui.button(t(lang, L::Duplicate)).clicked() {
+                                action = Some(TabAction::Duplicate(index));
+                                ui.close();
+                            }
+                            if ui.button(t(lang, L::RenameTab)).clicked() {
+                                action = Some(TabAction::Rename(index));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(index > 0, egui::Button::new(t(lang, L::MoveLeft)))
+                                .clicked()
+                            {
+                                action = Some(TabAction::Move(index, -1));
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    index + 1 < self.tabs.len(),
+                                    egui::Button::new(t(lang, L::MoveRight)),
+                                )
+                                .clicked()
+                            {
+                                action = Some(TabAction::Move(index, 1));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(t(lang, L::CloseTab)).clicked() {
+                                action = Some(TabAction::Close(index));
+                                ui.close();
+                            }
+                        });
                         if self.tabs.len() > 1 {
                             let (rect, response) =
                                 ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
@@ -2526,10 +2716,19 @@ impl TermApp {
 
                     if self.session_spawn.is_some()
                         && icon_button(ui, Icon::Plus, false, 13.0)
-                            .on_hover_text(t(lang, L::NewTabTooltip))
+                            .on_hover_text(if self.spawn.is_some() {
+                                t(lang, L::NewTabTooltip)
+                            } else {
+                                t(lang, L::NewSessionTooltip)
+                            })
                             .clicked()
                     {
-                        self.open_new_session_form();
+                        // Shell windows open a shell straight away; SSH/telnet windows open the dialog.
+                        if self.spawn.is_some() {
+                            self.new_tab(ctx);
+                        } else {
+                            self.open_new_session_form();
+                        }
                     }
 
                     if icon_button(ui, Icon::SplitVertical, false, 13.0)
@@ -2544,6 +2743,19 @@ impl TermApp {
                     }
                     if let Some(index) = close {
                         self.close_tab(index, ctx);
+                    }
+                    if let Some((from, to)) = drop_at {
+                        self.reorder_tab(from, to);
+                    }
+                    match action {
+                        Some(TabAction::Duplicate(index)) => self.duplicate_tab(index),
+                        Some(TabAction::Rename(index)) => {
+                            self.tab_rename = Some((index, self.tabs[index].title.clone()));
+                            self.tab_error = None;
+                        }
+                        Some(TabAction::Move(index, step)) => self.move_tab(index, step),
+                        Some(TabAction::Close(index)) => self.close_tab(index, ctx),
+                        None => {}
                     }
                 });
             });
@@ -2909,6 +3121,7 @@ impl TermApp {
         };
         let label = session.label.clone();
         let status = crate::lang::fill(self.lang, L::ConnectingTo, &[&label]);
+        self.opening_origin = Some(session.clone());
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send((label, session_spawn(&session, cwd)));
@@ -2925,14 +3138,20 @@ impl TermApp {
         match receiver.try_recv() {
             Ok((label, Ok(opened))) => {
                 self.session_opening = None;
-                self.tabs.push(Tab::new(opened.session, opened.sftp, label));
+                let origin = self.opening_origin.take();
+                self.tabs
+                    .push(Tab::new(opened.session, opened.sftp, label, origin));
                 self.active = self.tabs.len() - 1;
             }
             Ok((label, Err(error))) => {
                 self.session_opening = None;
+                self.opening_origin = None;
                 self.show_status(&format!("{label}: {error}"));
             }
-            Err(mpsc::TryRecvError::Disconnected) => self.session_opening = None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.session_opening = None;
+                self.opening_origin = None;
+            }
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint(),
         }
     }
@@ -4243,6 +4462,64 @@ impl TermApp {
         self.pane_error = None;
     }
 
+    /// Rename a tab from its context menu; the new name sticks (OSC title is ignored).
+    fn tab_rename_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let Some((index, mut name)) = self.tab_rename.clone() else {
+            return;
+        };
+        let mut submit = false;
+        let error = self.tab_error.clone();
+        egui::Window::new(t(lang, L::RenameTab))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
+                field.request_focus();
+                if let Some(error) = &error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t(lang, L::Save)).clicked() {
+                            submit = true;
+                        }
+                        if ui.button(t(lang, L::Cancel)).clicked() {
+                            self.tab_rename = None;
+                        }
+                    });
+                });
+                let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                if escape {
+                    self.tab_rename = None;
+                } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    submit = true;
+                }
+            });
+        if !submit {
+            if self.tab_rename.is_some() {
+                self.tab_rename = Some((index, name));
+                self.tab_error = error;
+            }
+            return;
+        }
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.tab_rename = Some((index, name));
+            self.tab_error = Some(t(lang, L::NameInvalid).to_owned());
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.title = trimmed.to_owned();
+            tab.title_locked = true;
+        }
+        self.tab_rename = None;
+        self.tab_error = None;
+    }
+
     /// New-folder / new-file dialog: one name inside the folder the pane shows.
     fn new_folder_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
@@ -4499,6 +4776,8 @@ impl TermApp {
     }
 
     fn load_history(&mut self) {
+        // Stamp the read so a missing/failed read does not retry every frame.
+        self.history_at = Instant::now();
         // Last commands from the login shell's history; newest last (shown reversed).
         let Some(home) = std::env::var_os("HOME") else {
             return;
@@ -5055,6 +5334,7 @@ impl TermApp {
             || self.download_form.is_some()
             || self.rename_form.is_some()
             || self.pane_rename.is_some()
+            || self.tab_rename.is_some()
             || self.delete_form.is_some()
             || self.new_folder_form.is_some()
             || self.picker.is_some()
@@ -5091,7 +5371,7 @@ impl TermApp {
         if let Ok(value) = std::env::var("NEOTERM_SIDEBAR") {
             settings.sidebar = value != "0";
         }
-        let tabs = vec![Tab::new(session, None, String::new())];
+        let tabs = vec![Tab::new(session, None, String::new(), None)];
         // Engine + menubar are built once; a broken config is skipped, the GUI keeps running.
         let (statusbar, menubar) = match Registry::bundled() {
             Ok(registry) => {
@@ -5187,8 +5467,10 @@ impl TermApp {
             explorer_loaded: false,
             history: Vec::new(),
             history_query: String::new(),
+            history_at: Instant::now(),
             session_spawn,
             session_opening: None,
+            opening_origin: None,
             session_form: None,
             pending_password: None,
             pending_paste: None,
@@ -5211,6 +5493,8 @@ impl TermApp {
             rename_form: None,
             pane_rename: None,
             pane_error: None,
+            tab_rename: None,
+            tab_error: None,
             delete_form: None,
             new_folder_form: None,
             chmod_form: None,
@@ -5529,7 +5813,10 @@ impl eframe::App for TermApp {
             let screen = self.screen();
             (screen.mode(), screen.events().title())
         };
-        if title != self.tabs[self.active].title && !title.is_empty() {
+        if !self.tabs[self.active].title_locked
+            && title != self.tabs[self.active].title
+            && !title.is_empty()
+        {
             self.tabs[self.active].title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
@@ -5605,10 +5892,18 @@ impl eframe::App for TermApp {
         self.new_folder_dialog(ctx);
         self.chmod_dialog(ctx);
         self.pane_rename_dialog(ctx);
+        self.tab_rename_dialog(ctx);
 
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
             self.refresh_status();
+        }
+        // The shell appends to its history file as commands run; reload while the pane is open.
+        if self.sidebar_open
+            && self.sidebar_mode == SidebarMode::History
+            && self.history_at.elapsed() >= Duration::from_secs(1)
+        {
+            self.load_history();
         }
         self.status_bar(ctx);
 
@@ -5740,11 +6035,23 @@ impl TermApp {
                         Some((*id, *rect, Arc::clone(&view.screen)))
                     })
                     .collect();
+                // Any pane takes the keyboard on click, not just the focused one.
+                for (id, rect) in &rects {
+                    let hit = ui.interact(
+                        pane_grid(*rect),
+                        ui.id().with(("pane", *id)),
+                        egui::Sense::click(),
+                    );
+                    if hit.clicked() {
+                        self.tabs[self.active].active_pane = *id;
+                    }
+                }
                 for (id, rect, screen) in &screens {
                     let grid = pane_grid(*rect);
                     let guard = screen.lock().unwrap();
                     self.paint(ui, *rect, grid, cell_w, cell_h, &guard, *id == focused);
                     drop(guard);
+                    let (cwd, git) = self.tabs[self.active].cwd_and_branch(*id);
                     Self::pane_header(
                         ui,
                         *rect,
@@ -5752,6 +6059,8 @@ impl TermApp {
                         *id,
                         focused,
                         self.lang,
+                        &cwd,
+                        git.as_deref(),
                         &mut split,
                         &mut close,
                     );
@@ -5794,7 +6103,7 @@ fn pane_grid(rect: Rect) -> Rect {
 }
 
 impl TermApp {
-    /// One pane header: title, focus underline, and the split/close buttons.
+    /// One pane header: directory (cwd), branch, focus underline, and the split/close buttons.
     #[allow(clippy::too_many_arguments)]
     fn pane_header(
         ui: &mut egui::Ui,
@@ -5803,23 +6112,40 @@ impl TermApp {
         id: usize,
         focused: usize,
         lang: Lang,
+        dir: &str,
+        git: Option<&str>,
         split: &mut Option<crate::panes::Split>,
         close: &mut Option<usize>,
     ) {
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_HEIGHT));
         let pane = tab.panes.panes().iter().find(|pane| pane.id == id);
-        let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
+        // The shell's cwd reads better than the pane title; fall back before the first OSC 7.
+        let title = if dir.is_empty() {
+            pane.map(|pane| pane.title.clone()).unwrap_or_default()
+        } else {
+            dir.to_owned()
+        };
         let color = pane.and_then(|pane| pane.color).map_or_else(
             || ui.visuals().weak_text_color(),
             |(r, g, b)| Color32::from_rgb(r, g, b),
         );
-        ui.painter().text(
-            bar.min + Vec2::new(4.0, 0.0),
-            Align2::LEFT_TOP,
-            short_path(&title),
-            FontId::proportional(11.0),
-            color,
-        );
+        let font = FontId::proportional(11.0);
+        let dir = short_path(&title);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(dir.clone(), font.clone(), color);
+        let mut head_x = bar.min.x + 4.0;
+        head_x += galley.size().x;
+        ui.painter()
+            .galley(Pos2::new(bar.min.x + 4.0, bar.min.y), galley, color);
+        // Git branch after the directory, so the header reads `~/P/neoterm (nightly)`.
+        if let Some(branch) = git {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(format!("({branch})"), font, color);
+            ui.painter()
+                .galley(Pos2::new(head_x + 6.0, bar.min.y), galley, color);
+        }
         if id == focused {
             ui.painter().line_segment(
                 [bar.left_bottom(), bar.right_bottom()],
@@ -6326,6 +6652,13 @@ impl TermApp {
             return;
         }
 
+        // Right click pastes the clipboard, like other terminals.
+        if !mode.intersects(TermMode::MOUSE_MODE) && response.secondary_clicked() {
+            let text = clipboard_read(false);
+            self.paste_text(&text, mode);
+            return;
+        }
+
         // Shift+drag extends the existing selection instead of starting a new one.
         let shift = ui.input(|i| i.modifiers.shift);
         let extending = shift && self.screen().has_selection();
@@ -6347,24 +6680,21 @@ impl TermApp {
                 }
                 screen.selection_update(row, col);
             }
-        } else if response.drag_stopped()
-            && let Some(text) = self.screen().selection_text()
-        {
-            // Copy on select into the X11 primary selection so other apps can middle-click paste.
-            if self.settings.copy_on_select {
-                clipboard_write(&text, true);
-            }
+        } else if response.drag_stopped() {
+            self.copy_selection();
         } else if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, _) = cell(pos);
                 self.screen().selection_start(row, 0, SelectionType::Lines);
             }
+            self.copy_selection();
         } else if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
                 self.screen()
                     .selection_start(row, col, SelectionType::Semantic);
             }
+            self.copy_selection();
         } else if response.clicked() && !opened_link {
             self.screen().selection_clear();
         }

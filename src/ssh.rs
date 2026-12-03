@@ -218,9 +218,10 @@ async fn transport(
     let command = match &config.proxy_command {
         Some(command) => expand_proxy_command(command, endpoint),
         None => {
-            return Ok(Box::new(
-                tokio::net::TcpStream::connect(endpoint.address()).await?,
-            ));
+            let stream = tokio::net::TcpStream::connect(endpoint.address()).await?;
+            // We go through `connect_stream`, so russh never sets this; without it Nagle stalls each keystroke.
+            stream.set_nodelay(true)?;
+            return Ok(Box::new(stream));
         }
     };
     let mut child = tokio::process::Command::new("sh")

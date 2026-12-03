@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.3.0 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.0 (pre-1.0: usable, but not production-stable yet).
 
 ## Status
 
@@ -18,13 +18,13 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
 | Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
-| Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll), `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
+| Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Sessions & secrets | JSON profiles under `$NEOTERM_HOME/profiles/<name>/` (default `~/.neoterm`), `--profile`, master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |
 | Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
 | SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename/chmod, resume + recursive folders, progress/pause/cancel, remote pane (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
-| Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid; the toolbar `+` (and View → New Session) opens the same New Session dialog as the sidebar; **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
+| Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid, the git branch of each pane’s cwd shown after the directory (`~/P/neoterm (nightly)`, read from `.git/HEAD`, detached HEAD = short hash; the cwd is OSC 7 or `/proc/<pid>/cwd`), a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing; `＋`/file icons create a folder or file, right-click a row to rename or delete) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, `Ctrl`+wheel, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
@@ -43,11 +43,11 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 123 tests, no framework
+cargo test                          # 157 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 0.3.0
+./target/release/neoterm --version                      # 0.4.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -160,6 +160,7 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | Path | Contents |
 |---|---|
 | `src/data.rs` | JSONC loader + action/option/script-api registry (bundled via `include_str!`) |
+| `src/git.rs` | Git branch for a pane header: reads `.git/HEAD` (no `git` subprocess) |
 | `src/lang.rs` | UI languages (`Lang`) + the `EN_ID` string table behind `t`/`pairs` |
 | `src/term.rs` | `Screen` wrapper: feed, resize, scroll, mode, selection, cursor |
 | `src/pty.rs` | local PTY session + reader thread |
@@ -186,8 +187,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.3.0_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.3.0_x86_64.AppImage && ./dist/neoterm_0.3.0_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.4.0_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.4.0_x86_64.AppImage && ./dist/neoterm_0.4.0_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

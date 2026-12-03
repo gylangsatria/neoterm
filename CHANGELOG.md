@@ -3,6 +3,90 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+## [0.4.0] — 2026-12-04
+
+### Fixed
+
+- **Unlock took about a second** — every sealed blob re-ran PBKDF2 (~105 ms per
+  call at 100k iterations), so unsealing the sessions and the password manager
+  derived the same key over and over. The key is now derived once per batch
+  (`seal_secrets` / `unseal_secrets` / `seal_passwords` / `unseal_passwords`), so a
+  profile with several saved passwords unlocks in one derivation instead of one per
+  entry. The startup lock check also skips the derivation when it runs with no
+  password (interactive unlock), so opening the window no longer pays it up front.
+
+### Added
+
+- **Git branch in the pane header and tab** — each pane shows the branch of its
+  shell's `cwd` right after the directory, so a header reads `~/P/neoterm (nightly)`
+  and the tab shows the same. The branch is read from `.git/HEAD` while walking up
+  from the cwd (no `git` subprocess), caching per pane until the cwd changes; a
+  detached HEAD falls back to the short hash, and `.git` as a file (worktrees,
+  submodules) is followed. The cwd comes from OSC 7 when the shell sends one, else
+  from `/proc/<pid>/cwd`, so it works with a stock `bash` that sends no OSC 7.
+
+- **Right-click pastes** — right-clicking the grid pastes the clipboard, like most
+  terminals. It reuses the same paste path as `Ctrl+Shift+V`, so the alt-screen
+  confirm dialog still applies, and it is ignored while the program owns the mouse
+  (`MOUSE_MODE`).
+
+### Changed
+
+- **Auto-copy on select covers word and line selection** — the selection was only
+  copied on drag-stop, and only into the X11 primary selection. It now copies on
+  double-click (word) and triple-click (line) too, and writes both the primary and
+  the clipboard selection so a plain paste works in other apps. Still gated by
+  `text.autoCopySelection`.
+
+## [0.3.4] — 2026-12-01
+
+### Fixed
+
+- **Sidebar History pane still looked frozen** — the pane already re-read the
+  history file, but `bash` keeps history in memory and only writes
+  `~/.bash_history` when the shell exits, so the file never changed during a
+  session. New shell tabs now spawn `bash` with a `PROMPT_COMMAND` that runs
+  `history -a` on every prompt, so the file is appended live. An existing
+  `PROMPT_COMMAND` is composed with, not overwritten (bash-preexec reads it back
+  at startup), and `zsh`/`fish`, which already write live, are left untouched.
+
+## [0.3.3] — 2026-11-30
+
+### Added
+
+- **Tab context menu and drag reorder** — right-clicking a tab opens Duplicate /
+  Rename / Move left / Move right / Close. A renamed tab keeps its name (later
+  OSC 177 title updates no longer overwrite it). Tabs can also be dragged left or
+  right to reorder, with a drop marker showing where the tab will land.
+
+### Changed
+
+- **The `+` button opens a shell directly** — in a local-shell window it spawns a
+  new shell tab in the active directory (same as `Ctrl+Shift+T`) instead of always
+  showing the SSH/telnet/new-session dialog. In an SSH or telnet window, where
+  there is no local shell to spawn, it still opens that dialog.
+
+### Fixed
+
+- **SSH typing felt laggy** — the TCP socket ran with Nagle's algorithm on, so
+  every keystroke was a small write held until the previous packet was ACKed
+  (~40 ms per key with the server's delayed ACK). NeoTerm connects through
+  `russh`'s `connect_stream`, which skips the `set_nodelay` that `client::connect`
+  does, so the option was never applied. `transport` now sets `TCP_NODELAY` on
+  the direct socket; shell and SFTP both go through it, and jump-host hops reuse
+  that socket.
+
+## [0.3.2] — 2026-11-30
+
+### Fixed
+
+- **Sidebar History pane was not live** — the shell history file was read once at
+  startup, so commands run during the session never showed up. The pane now
+  re-reads the file while it is open (History mode + sidebar visible, at most once
+  per second), so new commands appear without a restart.
+
 ## [0.3.1] — 2026-11-30
 
 ### Fixed

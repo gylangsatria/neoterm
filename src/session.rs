@@ -19,6 +19,11 @@ pub trait Session: Send {
     fn reconnect(&mut self, _columns: u16, _rows: u16) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     }
+
+    /// Working directory, when the transport can report one without OSC 7 (local PTY via `/proc`).
+    fn cwd(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Feed bytes into the grid and return the engine's reply for the peer.

@@ -24,7 +24,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
 | SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename/chmod, resume + recursive folders, progress/pause/cancel, remote pane (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
-| Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid, a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
+| Tabs & panes | script-free tabs (`Ctrl+Shift+T`/`Ctrl+Shift+W`/`Ctrl+Shift+Tab`) with per-tab title/grid, the git branch of each pane’s cwd shown after the directory (`~/P/neoterm (nightly)`, read from `.git/HEAD`, detached HEAD = short hash), a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing; `＋`/file icons create a folder or file, right-click a row to rename or delete) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, `Ctrl`+wheel, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
@@ -160,6 +160,7 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | Path | Contents |
 |---|---|
 | `src/data.rs` | JSONC loader + action/option/script-api registry (bundled via `include_str!`) |
+| `src/git.rs` | Git branch for a pane header: reads `.git/HEAD` (no `git` subprocess) |
 | `src/lang.rs` | UI languages (`Lang`) + the `EN_ID` string table behind `t`/`pairs` |
 | `src/term.rs` | `Screen` wrapper: feed, resize, scroll, mode, selection, cursor |
 | `src/pty.rs` | local PTY session + reader thread |

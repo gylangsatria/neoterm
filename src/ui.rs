@@ -1028,6 +1028,8 @@ struct Tab {
     remote_folder: String,
     /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
     queue: Option<Arc<crate::sftp::Queue>>,
+    /// Per pane: the cwd the branch was resolved for, plus that branch (`None` = not a repo).
+    git: BTreeMap<usize, (String, Option<String>)>,
 }
 
 impl Tab {
@@ -1060,6 +1062,7 @@ impl Tab {
             remote_loaded: false,
             remote_folder: ".".to_owned(),
             queue,
+            git: BTreeMap::new(),
         }
     }
 
@@ -1084,6 +1087,21 @@ impl Tab {
         }
         let id = self.active_pane;
         self.view_mut(id).expect("pane aktif tanpa view")
+    }
+
+    /// Pane's shell cwd (OSC 7) plus its git branch, cached until that cwd changes.
+    fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
+        let cwd = self.view(id).map_or(String::new(), |view| {
+            view.screen.lock().unwrap().events().cwd()
+        });
+        if let Some((cached, branch)) = self.git.get(&id)
+            && *cached == cwd
+        {
+            return (cwd, branch.clone());
+        }
+        let branch = crate::git::branch(&cwd);
+        self.git.insert(id, (cwd.clone(), branch.clone()));
+        (cwd, branch)
     }
 }
 
@@ -2577,6 +2595,13 @@ impl TermApp {
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let chrome = self.palette.chrome();
+        // Resolve every tab's branch up front: the closure below only gets `&self.tabs`.
+        let branches: Vec<Option<String>> = (0..self.tabs.len())
+            .map(|index| {
+                let pane = self.tabs[index].active_pane;
+                self.tabs[index].cwd_and_branch(pane).1
+            })
+            .collect();
 
         egui::TopBottomPanel::top("tabs")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
@@ -2596,11 +2621,14 @@ impl TermApp {
                     let mut action: Option<TabAction> = None;
                     let mut drop_at: Option<(usize, usize)> = None;
                     for (index, tab) in self.tabs.iter().enumerate() {
-                        let label = if tab.title.is_empty() {
+                        let mut label = if tab.title.is_empty() {
                             format!("{}: shell", index + 1)
                         } else {
                             tab.title.clone()
                         };
+                        if let Some(branch) = branches.get(index).and_then(Option::as_deref) {
+                            label.push_str(&format!(" ({branch})"));
+                        }
                         let response = ui.add(
                             egui::Button::selectable(index == self.active, label)
                                 .sense(egui::Sense::click_and_drag()),
@@ -6015,6 +6043,7 @@ impl TermApp {
                     let guard = screen.lock().unwrap();
                     self.paint(ui, *rect, grid, cell_w, cell_h, &guard, *id == focused);
                     drop(guard);
+                    let (cwd, git) = self.tabs[self.active].cwd_and_branch(*id);
                     Self::pane_header(
                         ui,
                         *rect,
@@ -6022,6 +6051,8 @@ impl TermApp {
                         *id,
                         focused,
                         self.lang,
+                        &cwd,
+                        git.as_deref(),
                         &mut split,
                         &mut close,
                     );
@@ -6064,7 +6095,7 @@ fn pane_grid(rect: Rect) -> Rect {
 }
 
 impl TermApp {
-    /// One pane header: title, focus underline, and the split/close buttons.
+    /// One pane header: directory (cwd), branch, focus underline, and the split/close buttons.
     #[allow(clippy::too_many_arguments)]
     fn pane_header(
         ui: &mut egui::Ui,
@@ -6073,23 +6104,40 @@ impl TermApp {
         id: usize,
         focused: usize,
         lang: Lang,
+        dir: &str,
+        git: Option<&str>,
         split: &mut Option<crate::panes::Split>,
         close: &mut Option<usize>,
     ) {
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_HEIGHT));
         let pane = tab.panes.panes().iter().find(|pane| pane.id == id);
-        let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
+        // The shell's cwd reads better than the pane title; fall back before the first OSC 7.
+        let title = if dir.is_empty() {
+            pane.map(|pane| pane.title.clone()).unwrap_or_default()
+        } else {
+            dir.to_owned()
+        };
         let color = pane.and_then(|pane| pane.color).map_or_else(
             || ui.visuals().weak_text_color(),
             |(r, g, b)| Color32::from_rgb(r, g, b),
         );
-        ui.painter().text(
-            bar.min + Vec2::new(4.0, 0.0),
-            Align2::LEFT_TOP,
-            short_path(&title),
-            FontId::proportional(11.0),
-            color,
-        );
+        let font = FontId::proportional(11.0);
+        let dir = short_path(&title);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(dir.clone(), font.clone(), color);
+        let mut head_x = bar.min.x + 4.0;
+        head_x += galley.size().x;
+        ui.painter()
+            .galley(Pos2::new(bar.min.x + 4.0, bar.min.y), galley, color);
+        // Git branch after the directory, so the header reads `~/P/neoterm (nightly)`.
+        if let Some(branch) = git {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(format!("({branch})"), font, color);
+            ui.painter()
+                .galley(Pos2::new(head_x + 6.0, bar.min.y), galley, color);
+        }
         if id == focused {
             ui.painter().line_segment(
                 [bar.left_bottom(), bar.right_bottom()],
@@ -6597,9 +6645,7 @@ impl TermApp {
         }
 
         // Right click pastes the clipboard, like other terminals.
-        if !mode.intersects(TermMode::MOUSE_MODE)
-            && response.secondary_clicked()
-        {
+        if !mode.intersects(TermMode::MOUSE_MODE) && response.secondary_clicked() {
             let text = clipboard_read(false);
             self.paste_text(&text, mode);
             return;

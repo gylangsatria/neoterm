@@ -7,6 +7,13 @@ Versioning follows [SemVer](https://semver.org/).
 
 ### Added
 
+- **Git branch in the pane header and tab** — each pane shows the branch of its
+  shell's `cwd` right after the directory, so a header reads `~/P/neoterm (nightly)`
+  and the tab shows the same. The branch is read from `.git/HEAD` while walking up
+  from the cwd (no `git` subprocess), caching per pane until the cwd changes; a
+  detached HEAD falls back to the short hash, and `.git` as a file (worktrees,
+  submodules) is followed.
+
 - **Right-click pastes** — right-clicking the grid pastes the clipboard, like most
   terminals. It reuses the same paste path as `Ctrl+Shift+V`, so the alt-screen
   confirm dialog still applies, and it is ignored while the program owns the mouse

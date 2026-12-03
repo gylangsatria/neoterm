@@ -2513,6 +2513,17 @@ impl TermApp {
         let _ = self.session().write(&paste_bytes(text, mode));
     }
 
+    /// Auto-copy-on-select: mirror the selection into both X11 selections.
+    fn copy_selection(&self) {
+        if !self.settings.copy_on_select {
+            return;
+        }
+        if let Some(text) = self.screen().selection_text() {
+            clipboard_write(&text, true);
+            clipboard_write(&text, false);
+        }
+    }
+
     /// Confirm dialog for an alt-screen paste; Enter = paste, Esc = cancel.
     fn paste_dialog(&mut self, ctx: &egui::Context) {
         let Some(text) = self.pending_paste.clone() else {
@@ -6585,6 +6596,15 @@ impl TermApp {
             return;
         }
 
+        // Right click pastes the clipboard, like other terminals.
+        if !mode.intersects(TermMode::MOUSE_MODE)
+            && response.secondary_clicked()
+        {
+            let text = clipboard_read(false);
+            self.paste_text(&text, mode);
+            return;
+        }
+
         // Shift+drag extends the existing selection instead of starting a new one.
         let shift = ui.input(|i| i.modifiers.shift);
         let extending = shift && self.screen().has_selection();
@@ -6606,24 +6626,21 @@ impl TermApp {
                 }
                 screen.selection_update(row, col);
             }
-        } else if response.drag_stopped()
-            && let Some(text) = self.screen().selection_text()
-        {
-            // Copy on select into the X11 primary selection so other apps can middle-click paste.
-            if self.settings.copy_on_select {
-                clipboard_write(&text, true);
-            }
+        } else if response.drag_stopped() {
+            self.copy_selection();
         } else if response.triple_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, _) = cell(pos);
                 self.screen().selection_start(row, 0, SelectionType::Lines);
             }
+            self.copy_selection();
         } else if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (row, col) = cell(pos);
                 self.screen()
                     .selection_start(row, col, SelectionType::Semantic);
             }
+            self.copy_selection();
         } else if response.clicked() && !opened_link {
             self.screen().selection_clear();
         }

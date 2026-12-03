@@ -3,6 +3,23 @@
 All notable changes to NeoTerm. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Right-click pastes** — right-clicking the grid pastes the clipboard, like most
+  terminals. It reuses the same paste path as `Ctrl+Shift+V`, so the alt-screen
+  confirm dialog still applies, and it is ignored while the program owns the mouse
+  (`MOUSE_MODE`).
+
+### Changed
+
+- **Auto-copy on select covers word and line selection** — the selection was only
+  copied on drag-stop, and only into the X11 primary selection. It now copies on
+  double-click (word) and triple-click (line) too, and writes both the primary and
+  the clipboard selection so a plain paste works in other apps. Still gated by
+  `text.autoCopySelection`.
+
 ## [0.3.4] — 2026-12-01
 
 ### Fixed

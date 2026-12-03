@@ -12,6 +12,13 @@ Versioning follows [SemVer](https://semver.org/).
   directory (nightly → main) kept the stale name. The branch is now re-read from
   `.git/HEAD` every frame, which is one small file read.
 
+### Added
+
+- `packaging/clean.sh` removes build caches and temporary files (`target/`,
+  `packaging/build/`, `packaging/.cache/`, `dist/` with `--dist`, stray
+  `neoterm-*` dirs in `$TMPDIR`); `--dry-run` previews, nothing tracked is
+  touched. Documented in README §Cleanup.
+
 ## [0.4.0] — 2026-12-04
 
 ### Fixed

@@ -174,7 +174,7 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | `data/statusbar.json` | NeoTerm's own statusbar config (JS `init` per button) |
 | `src/ui.rs` | egui renderer, tabs, keyboard encoder, mouse/clipboard, lock screen |
 | `rework/` | WindTerm dossier + `ROADMAP.md` + `out/*.json` data |
-| `packaging/` | `.deb`/`.AppImage` script, `.desktop`, AppStream XML, SVG + PNG icon |
+| `packaging/` | `.deb`/`.AppImage` build + `clean.sh`, `.desktop`, AppStream XML, SVG + PNG icon |
 
 Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -199,6 +199,22 @@ metadata. The AppImage bundles the binary plus `AppRun`, `.desktop`, `.DirIcon`
 and run through `APPIMAGE_EXTRACT_AND_RUN` so it works without FUSE. The script
 verifies both artifacts at the end (extracts the `.deb`, runs the binary inside,
 validates the `.desktop` and AppStream files).
+
+## Cleanup
+
+Build caches and temporary files pile up (`target/` alone reached 23 GB here).
+`packaging/clean.sh` removes them and nothing else:
+
+```bash
+packaging/clean.sh --dry-run   # preview what would go, with sizes
+packaging/clean.sh             # remove target/, packaging/build/, packaging/.cache/, /tmp/neoterm-*
+packaging/clean.sh --dist      # also drop dist/ (release artifacts; rebuild with package.sh)
+```
+
+It only touches explicit paths under the repo and this user's `neoterm-*` dirs
+in `$TMPDIR`; `src/`, `data/`, `rework/` and tracked files are never removed.
+`target/` holds the compiled binary, so the next `cargo build --release` starts
+from scratch (crate dependencies stay cached in `~/.cargo`).
 
 ## License
 

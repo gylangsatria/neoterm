@@ -5,6 +5,8 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-04
+
 ### Fixed
 
 - **Unlock took about a second** — every sealed blob re-ran PBKDF2 (~105 ms per

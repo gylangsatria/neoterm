@@ -5,6 +5,16 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Unlock took about a second** — every sealed blob re-ran PBKDF2 (~105 ms per
+  call at 100k iterations), so unsealing the sessions and the password manager
+  derived the same key over and over. The key is now derived once per batch
+  (`seal_secrets` / `unseal_secrets` / `seal_passwords` / `unseal_passwords`), so a
+  profile with several saved passwords unlocks in one derivation instead of one per
+  entry. The startup lock check also skips the derivation when it runs with no
+  password (interactive unlock), so opening the window no longer pays it up front.
+
 ### Added
 
 - **Git branch in the pane header and tab** — each pane shows the branch of its

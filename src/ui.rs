@@ -43,7 +43,9 @@ impl LockState {
                 profile.name
             );
         }
-        let unlocked = !locked || profile.verify_master_password(password);
+        // Empty password = interactive unlock, so skip the (pointless) 100k-iteration check here.
+        let unlocked =
+            !locked || (!password.is_empty() && profile.verify_master_password(password));
         Self {
             unlocked,
             master: if unlocked {

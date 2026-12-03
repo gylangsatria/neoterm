@@ -5,6 +5,13 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tab still showed the old branch after `git switch`** — the pane cached the
+  branch and only re-read it when the cwd changed, so a switch inside the same
+  directory (nightly → main) kept the stale name. The branch is now re-read from
+  `.git/HEAD` every frame, which is one small file read.
+
 ## [0.4.0] — 2026-12-04
 
 ### Fixed

@@ -43,7 +43,7 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 157 tests, no framework
+cargo test                          # 158 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog

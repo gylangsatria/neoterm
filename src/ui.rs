@@ -1030,8 +1030,6 @@ struct Tab {
     remote_folder: String,
     /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
     queue: Option<Arc<crate::sftp::Queue>>,
-    /// Per pane: the cwd the branch was resolved for, plus that branch (`None` = not a repo).
-    git: BTreeMap<usize, (String, Option<String>)>,
 }
 
 impl Tab {
@@ -1064,7 +1062,6 @@ impl Tab {
             remote_loaded: false,
             remote_folder: ".".to_owned(),
             queue,
-            git: BTreeMap::new(),
         }
     }
 
@@ -1091,8 +1088,8 @@ impl Tab {
         self.view_mut(id).expect("pane aktif tanpa view")
     }
 
-    /// Pane's cwd plus its git branch, cached until that cwd changes.
-    fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
+    /// Pane's cwd and its git branch; the branch is re-read each frame so a switch shows at once.
+    fn cwd_and_branch(&self, id: usize) -> (String, Option<String>) {
         // OSC 7 when the shell sends one, else the PTY's `/proc` cwd (bash sends nothing).
         let cwd = self.view(id).map_or(String::new(), |view| {
             let osc = view.screen.lock().unwrap().events().cwd();
@@ -1102,13 +1099,7 @@ impl Tab {
                 osc
             }
         });
-        if let Some((cached, branch)) = self.git.get(&id)
-            && *cached == cwd
-        {
-            return (cwd, branch.clone());
-        }
         let branch = crate::git::branch(&cwd);
-        self.git.insert(id, (cwd.clone(), branch.clone()));
         (cwd, branch)
     }
 }

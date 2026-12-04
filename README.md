@@ -17,7 +17,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
 | SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
-| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
+| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Tab` completes local folder names (a unique match gets a trailing `/`) |
 | Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Sessions & secrets | JSON profiles under `$NEOTERM_HOME/profiles/<name>/` (default `~/.neoterm`), `--profile`, master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |

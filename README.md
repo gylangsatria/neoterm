@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.0 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.1 (pre-1.0: usable, but not production-stable yet).
 
 ## Status
 
@@ -187,8 +187,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.4.0_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.4.0_x86_64.AppImage && ./dist/neoterm_0.4.0_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.4.1_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.4.1_x86_64.AppImage && ./dist/neoterm_0.4.1_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

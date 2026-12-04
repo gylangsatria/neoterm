@@ -5,12 +5,20 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-04
+
 ### Fixed
 
-- **Tab still showed the old branch after `git switch`** — the pane cached the
-  branch and only re-read it when the cwd changed, so a switch inside the same
-  directory (nightly → main) kept the stale name. The branch is now re-read from
-  `.git/HEAD` every frame, which is one small file read.
+- **Unlock froze the window for ~0.2 s** — the master-password check ran PBKDF2
+  synchronously on the UI thread, so pressing Enter (or clicking Unlock) stalled
+  the repaint until the ~75 ms derivation finished; unsealing the sessions and the
+  password manager afterwards added two more derivations on the same thread. The
+  check now runs on a worker thread and the lock screen polls it, showing a spinner
+  while it is in flight, so typing and the window stay responsive.
+- **Tab showed the old branch after `git switch`** — the pane cached the branch and
+  only re-read it when the cwd changed, so a switch inside the same directory
+  (nightly → main) kept the stale name. The branch is now re-read from `.git/HEAD`
+  every frame, which is one small file read.
 
 ### Added
 

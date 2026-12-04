@@ -1189,6 +1189,8 @@ struct TermApp {
     pending_password: Option<crate::session::store::StoredSession>,
     /// Alt-screen paste waiting for confirmation (`terminal.altScreen.pasteDialog`).
     pending_paste: Option<String>,
+    /// Folder matches shown under the caret after an ambiguous `Tab`; cleared on the next keystroke.
+    suggestions: Option<Vec<String>>,
     /// GUI Settings dialog state (`Window.OpenSettings` / Ctrl+Shift+,).
     settings_open: bool,
     /// Password manager dialog (`Application.PasswordManager`): open flag + add/edit form.
@@ -5465,6 +5467,7 @@ impl TermApp {
             session_form: None,
             pending_password: None,
             pending_paste: None,
+            suggestions: None,
             // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
             zoom: 1.0,
             pane_area: Rect::NOTHING,
@@ -5796,6 +5799,7 @@ impl eframe::App for TermApp {
         self.menu_bar(ctx);
         self.tab_bar(ctx);
         self.side_bar(ctx);
+        self.suggestions(ctx);
         // The dialog is drawn here, not inside `side_bar`: the toolbar `+` must work with the sidebar hidden.
         self.session_editor(ctx);
 
@@ -5832,6 +5836,10 @@ impl eframe::App for TermApp {
 
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
+        // The completion list is a fleeting hint: any key other than a plain Tab hides it.
+        if self.suggestions.is_some() && plain_key_other_than_tab(&events) {
+            self.suggestions = None;
+        }
         // An open dialog owns the keyboard, not the PTY behind it.
         let dialog_open = self.dialog_open();
         // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
@@ -6246,8 +6254,8 @@ impl TermApp {
     }
 
     /// App-side completion for a plain `Tab` on a local shell: send the folders that match the
-    /// token at the caret (a unique one gets a trailing `/`). `None` = let the shell do it
-    /// (remote/alt-screen, no match), so bash's own Tab still works.
+    /// token at the caret (a unique one gets a trailing `/`) and list the names when several
+    /// match. `None` = let the shell do it (remote/alt-screen, no match), so bash's own Tab works.
     fn complete_tab(&mut self, events: &[egui::Event], mode: TermMode) -> Option<Vec<u8>> {
         if self.protocol != "Shell" || mode.contains(TermMode::ALT_SCREEN) || !plain_tab(events) {
             return None;
@@ -6265,7 +6273,54 @@ impl TermApp {
         };
         let col = line.chars().count();
         let (_, token) = word_before_cursor(&line, col);
-        complete_dirs(&token, &cwd)
+        let (bytes, names) = completion(&token, &cwd);
+        let names = names.map(|names| names.into_iter().take(8).collect::<Vec<_>>());
+        match (bytes, names) {
+            // Unique match (or a shared prefix) ready to send; list the names when several match.
+            (Some(bytes), names) => {
+                self.suggestions = names;
+                Some(bytes)
+            }
+            // Several matches but nothing new to type: eat the Tab and just open the list.
+            (None, Some(names)) => {
+                self.suggestions = Some(names);
+                Some(Vec::new())
+            }
+            // Nothing matches: hand the key back to the shell.
+            (None, None) => None,
+        }
+    }
+
+    /// Popup under the caret listing the folders an ambiguous `Tab` matched (like readline).
+    fn suggestions(&mut self, ctx: &egui::Context) {
+        let Some(names) = &self.suggestions else {
+            return;
+        };
+        let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
+        let (row, col) = self.screen().cursor();
+        let grid = pane_grid(self.pane_area);
+        // Keep the popup on screen; `min` before `max` so a narrow pane cannot invert the clamp.
+        let x = (grid.min.x + col as f32 * cell_w)
+            .min(grid.max.x - 160.0)
+            .max(grid.min.x);
+        let pos = Pos2::new(x, grid.min.y + (row.max(0) + 1) as f32 * cell_h);
+        let fill = self.palette.chrome();
+        let frame = egui::Frame::NONE
+            .fill(fill)
+            .stroke(Stroke::new(1.0, self.palette.chrome_strong()))
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        egui::Area::new(egui::Id::new("neoterm_completion"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain_to(self.pane_area)
+            .show(ctx, |ui| {
+                frame.show(ui, |ui| {
+                    for name in names {
+                        ui.label(egui::RichText::new(name).font(self.font.clone()));
+                    }
+                });
+            });
     }
 
     /// Draw one pane's grid; `focused` = the pane owning the keyboard (cursor + find mark).
@@ -6850,6 +6905,21 @@ fn plain_tab(events: &[egui::Event]) -> bool {
     })
 }
 
+/// A plain key press that is not Tab; dismisses the completion list (a repeat Tab keeps it open).
+fn plain_key_other_than_tab(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if *key != Key::Tab && !modifiers.ctrl && !modifiers.alt
+        )
+    })
+}
+
 fn is_word_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'~' | b'/')
 }
@@ -6874,33 +6944,43 @@ fn word_before_cursor(line: &str, col: usize) -> (usize, String) {
     (start, line[start..caret].to_owned())
 }
 
-/// Directory match for a tab: the rest of a unique name (trailing `/`), else the common
-/// prefix of all matches. `None` = nothing to send; the shell's own completion takes over.
-fn complete_dirs(token: &str, cwd: &str) -> Option<Vec<u8>> {
-    let (dir, prefix) = match token.rsplit_once('/') {
-        Some((dir, prefix)) => (expand_dir(dir, cwd)?, prefix),
-        None => (std::path::PathBuf::from(cwd), token),
-    };
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .ok()?
+/// Folder names under `dir` that start with `prefix`, sorted.
+fn dir_matches(dir: &std::path::Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.starts_with(prefix))
         .collect();
-    if names.is_empty() {
-        return None;
-    }
     names.sort();
+    names
+}
+
+/// Tab on the command line: append the completion, and list the names when several match.
+/// Returns `(bytes to send, suggestion rows)`. `None` = nothing matches, so the shell's own
+/// Tab takes over.
+fn completion(token: &str, cwd: &str) -> (Option<Vec<u8>>, Option<Vec<String>>) {
+    let (dir, prefix) = match token.rsplit_once('/') {
+        Some((dir, prefix)) => match expand_dir(dir, cwd) {
+            Some(dir) => (dir, prefix),
+            None => return (None, None),
+        },
+        None => (std::path::PathBuf::from(cwd), token),
+    };
+    let names = dir_matches(&dir, prefix);
+    if names.is_empty() {
+        return (None, None);
+    }
     if names.len() == 1 {
-        // Sole candidate: complete the whole name, escaped if it has spaces (`my dir` -> `my\ dir`).
-        let name = names.pop().unwrap();
-        let mut rest = name[prefix.len()..].to_owned();
+        // Sole candidate: the whole name, a trailing `/`, and spaces escaped (`my dir` -> `my\ dir`).
+        let mut rest = names[0][prefix.len()..].to_owned();
         rest.push('/');
         if rest.contains(|ch: char| ch == ' ' || ch == '\'') {
             rest = rest.replace(' ', "\\ ").replace('\'', "\\'");
         }
-        return Some(rest.into_bytes());
+        return (Some(rest.into_bytes()), None);
     }
     let common = names
         .iter()
@@ -6913,7 +6993,8 @@ fn complete_dirs(token: &str, cwd: &str) -> Option<Vec<u8>> {
                 .collect::<String>()
         });
     let rest = common[prefix.len()..].to_owned();
-    (!rest.is_empty()).then(|| rest.into_bytes())
+    let bytes = (!rest.is_empty()).then(|| rest.into_bytes());
+    (bytes, Some(names))
 }
 
 /// The directory a completion token points at, `~` expanded; relative paths join the cwd.
@@ -7637,16 +7718,23 @@ mod settings_tests {
         std::fs::write(root.join("profile"), "not a dir").unwrap();
         let cwd = root.to_str().unwrap();
 
-        // Unique match: the whole name plus `/`.
-        assert_eq!(complete_dirs("alp", cwd).as_deref(), Some(b"ha/".as_slice()));
+        // Unique match: the whole name plus `/`, nothing listed.
+        let (bytes, names) = completion("alp", cwd);
+        assert_eq!(bytes.as_deref(), Some(b"ha/".as_slice()));
+        assert_eq!(names, None);
         // A space during completion is escaped, like bash.
-        assert_eq!(complete_dirs("m", cwd).as_deref(), Some(b"y\\ dir/".as_slice()));
-        assert_eq!(complete_dirs("my d", cwd).as_deref(), Some(b"ir/".as_slice()));
-        // Ambiguous: only the shared prefix, no slash.
-        assert_eq!(complete_dirs("pro", cwd).as_deref(), Some(b"ject".as_slice()));
+        assert_eq!(
+            completion("m", cwd).0.as_deref(),
+            Some(b"y\\ dir/".as_slice())
+        );
+        assert_eq!(completion("my d", cwd).0.as_deref(), Some(b"ir/".as_slice()));
+        // Ambiguous: fill the shared prefix and list every folder that matches.
+        let (bytes, names) = completion("pro", cwd);
+        assert_eq!(bytes.as_deref(), Some(b"ject".as_slice()));
+        assert_eq!(names.as_deref(), Some(vec!["project".to_owned(), "projectX".to_owned()].as_slice()));
         // Files never match, and no match hands the key back to the shell.
-        assert_eq!(complete_dirs("prof", cwd), None);
-        assert_eq!(complete_dirs("zzz", cwd), None);
+        assert_eq!(completion("prof", cwd), (None, None));
+        assert_eq!(completion("zzz", cwd), (None, None));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

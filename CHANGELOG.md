@@ -14,11 +14,12 @@ Versioning follows [SemVer](https://semver.org/).
 
 ### Added
 
-- **Folder completion on `Tab`** — a plain `Tab` on a local shell lists the folder
-  names matching the token at the caret; a unique match is completed with a
-  trailing `/` (spaces escaped), an ambiguous one fills the shared prefix, and no
-  match falls back to the shell's own completion. Remote sessions and the alt
-  screen are left to the shell.
+- **Folder completion on `Tab`** — a plain `Tab` on a local shell completes the
+  folder matching the token at the caret; a unique match is completed with a
+  trailing `/` (spaces escaped), while several matches fill the shared prefix and
+  list the candidates in a small popup under the caret (cleared on the next
+  keystroke). Nothing matching falls back to the shell's own completion; remote
+  sessions and the alt screen are left to the shell.
 - `packaging/clean.sh` removes build caches and temporary files (`target/`,
   `packaging/build/`, `packaging/.cache/`, `dist/` with `--dist`, stray
   `neoterm-*` dirs in `$TMPDIR`); `--dry-run` previews, nothing tracked is

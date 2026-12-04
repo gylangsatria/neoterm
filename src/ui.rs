@@ -22,7 +22,6 @@ use crate::term::{Request, Screen};
 use crate::theme::Theme;
 
 /// M3 lock screen; `unlocked` starts `true` when `NEOTERM_MASTER_PASSWORD` matches.
-#[derive(Clone)]
 pub struct LockState {
     profile: Profile,
     input: String,
@@ -30,6 +29,8 @@ pub struct LockState {
     unlocked: bool,
     /// Master password of this run; kept only while unlocked, so sealing/unsealing works.
     master: String,
+    /// Verification in flight: PBKDF2 runs off-thread so a wrong guess never freezes the UI.
+    checking: Option<std::sync::mpsc::Receiver<bool>>,
 }
 
 impl LockState {
@@ -56,19 +57,52 @@ impl LockState {
             profile,
             input: String::new(),
             error: None,
+            checking: None,
         }
     }
 
-    /// Try to unlock: correct -> `unlocked`, wrong -> an error message.
-    fn attempt(&mut self) {
-        if self.profile.verify_master_password(&self.input) {
-            self.unlocked = true;
-            self.master = std::mem::take(&mut self.input);
-            self.error = None;
+    /// Kick off a check of the typed password on a worker thread (one PBKDF2, ~100 ms).
+    fn begin(&mut self) {
+        if self.checking.is_some() {
             return;
         }
-        self.error = Some("master password salah".to_owned());
-        self.input.clear();
+        self.error = None;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let profile = self.profile.clone();
+        let password = self.input.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(profile.verify_master_password(&password));
+        });
+        self.checking = Some(receiver);
+    }
+
+    /// Poll the worker started by [`LockState::begin`]; `true` once the unlock finished.
+    fn poll(&mut self) -> bool {
+        let Some(receiver) = self.checking.as_ref() else {
+            return false;
+        };
+        match receiver.try_recv() {
+            Ok(true) => {
+                self.checking = None;
+                self.unlocked = true;
+                self.master = std::mem::take(&mut self.input);
+                self.error = None;
+                true
+            }
+            Ok(false) => {
+                self.checking = None;
+                self.error = Some("master password salah".to_owned());
+                self.input.clear();
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.checking = None;
+                self.error = Some("master password salah".to_owned());
+                self.input.clear();
+                false
+            }
+        }
     }
 
     /// Relock after idle; the password is dropped and the input state cleared.
@@ -77,6 +111,7 @@ impl LockState {
         self.master.clear();
         self.input.clear();
         self.error = None;
+        self.checking = None;
     }
 }
 
@@ -1030,8 +1065,6 @@ struct Tab {
     remote_folder: String,
     /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
     queue: Option<Arc<crate::sftp::Queue>>,
-    /// Per pane: the cwd the branch was resolved for, plus that branch (`None` = not a repo).
-    git: BTreeMap<usize, (String, Option<String>)>,
 }
 
 impl Tab {
@@ -1064,7 +1097,6 @@ impl Tab {
             remote_loaded: false,
             remote_folder: ".".to_owned(),
             queue,
-            git: BTreeMap::new(),
         }
     }
 
@@ -1091,8 +1123,8 @@ impl Tab {
         self.view_mut(id).expect("pane aktif tanpa view")
     }
 
-    /// Pane's cwd plus its git branch, cached until that cwd changes.
-    fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
+    /// Pane's cwd and its git branch; the branch is re-read each frame so a switch shows at once.
+    fn cwd_and_branch(&self, id: usize) -> (String, Option<String>) {
         // OSC 7 when the shell sends one, else the PTY's `/proc` cwd (bash sends nothing).
         let cwd = self.view(id).map_or(String::new(), |view| {
             let osc = view.screen.lock().unwrap().events().cwd();
@@ -1102,13 +1134,7 @@ impl Tab {
                 osc
             }
         });
-        if let Some((cached, branch)) = self.git.get(&id)
-            && *cached == cwd
-        {
-            return (cwd, branch.clone());
-        }
         let branch = crate::git::branch(&cwd);
-        self.git.insert(id, (cwd.clone(), branch.clone()));
         (cwd, branch)
     }
 }
@@ -1198,6 +1224,8 @@ struct TermApp {
     pending_password: Option<crate::session::store::StoredSession>,
     /// Alt-screen paste waiting for confirmation (`terminal.altScreen.pasteDialog`).
     pending_paste: Option<String>,
+    /// Folder matches shown under the caret after an ambiguous `Tab`; cleared on the next keystroke.
+    suggestions: Option<Vec<String>>,
     /// GUI Settings dialog state (`Window.OpenSettings` / Ctrl+Shift+,).
     settings_open: bool,
     /// Password manager dialog (`Application.PasswordManager`): open flag + add/edit form.
@@ -5474,6 +5502,7 @@ impl TermApp {
             session_form: None,
             pending_password: None,
             pending_paste: None,
+            suggestions: None,
             // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
             zoom: 1.0,
             pane_area: Rect::NOTHING,
@@ -5668,17 +5697,24 @@ impl TermApp {
                     ui.add_space(120.0);
                     ui.heading(format!("neoterm — {}", lock.profile.name));
                     ui.label(t(lang, L::Locked));
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut lock.input)
-                            .password(true)
-                            .desired_width(240.0),
-                    );
-                    field.request_focus();
+                    let checking = lock.checking.is_some();
+                    ui.add_enabled_ui(!checking, |ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut lock.input)
+                                .password(true)
+                                .desired_width(240.0),
+                        );
+                        field.request_focus();
+                    });
                     ui.add_space(8.0);
-                    let submitted = ui.button(t(lang, L::Unlock)).clicked()
-                        || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-                    if submitted {
-                        lock.attempt();
+                    if checking {
+                        ui.spinner();
+                    } else {
+                        let submitted = ui.button(t(lang, L::Unlock)).clicked()
+                            || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                        if submitted {
+                            lock.begin();
+                        }
                     }
                     if let Some(error) = &lock.error {
                         ui.label(egui::RichText::new(error).color(Color32::LIGHT_RED));
@@ -5722,8 +5758,17 @@ impl eframe::App for TermApp {
 
         // Locked: hide the terminal and only capture the password.
         if self.lock.as_ref().is_some_and(|lock| !lock.unlocked) {
+            // The PBKDF2 check runs off-thread; keep repainting (faster) while it is in flight.
+            let checking = self
+                .lock
+                .as_ref()
+                .is_some_and(|lock| lock.checking.is_some());
+            if self.lock.as_mut().is_some_and(LockState::poll) {
+                ctx.request_repaint();
+            }
             self.lock_screen(ctx);
-            ctx.request_repaint_after(Duration::from_millis(50));
+            let every = if checking { 16 } else { 50 };
+            ctx.request_repaint_after(Duration::from_millis(every));
             return;
         }
         // First frame after an unlock: unseal sessions + saved passwords with the master password.
@@ -5805,6 +5850,7 @@ impl eframe::App for TermApp {
         self.menu_bar(ctx);
         self.tab_bar(ctx);
         self.side_bar(ctx);
+        self.suggestions(ctx);
         // The dialog is drawn here, not inside `side_bar`: the toolbar `+` must work with the sidebar hidden.
         self.session_editor(ctx);
 
@@ -5841,12 +5887,18 @@ impl eframe::App for TermApp {
 
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
+        // The completion list is a fleeting hint: any key other than a plain Tab hides it.
+        if self.suggestions.is_some() && plain_key_other_than_tab(&events) {
+            self.suggestions = None;
+        }
         // An open dialog owns the keyboard, not the PTY behind it.
         let dialog_open = self.dialog_open();
         // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
         let ask = self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN);
         let (input, copy, confirm) = if dialog_open {
             (Vec::new(), false, None)
+        } else if let Some(bytes) = self.complete_tab(&events, mode) {
+            (bytes, false, None)
         } else {
             encode_all(&events, mode, modifiers, ask)
         };
@@ -6250,6 +6302,76 @@ impl TermApp {
             );
             memory.request_focus(grid);
         });
+    }
+
+    /// App-side completion for a plain `Tab` on a local shell: send the folders that match the
+    /// token at the caret (a unique one gets a trailing `/`) and list the names when several
+    /// match. `None` = let the shell do it (remote/alt-screen, no match), so bash's own Tab works.
+    fn complete_tab(&mut self, events: &[egui::Event], mode: TermMode) -> Option<Vec<u8>> {
+        if self.protocol != "Shell" || mode.contains(TermMode::ALT_SCREEN) || !plain_tab(events) {
+            return None;
+        }
+        let cwd = self.screen().events().cwd();
+        if cwd.is_empty() {
+            return None;
+        }
+        let line = {
+            let screen = self.screen();
+            let (row, _) = screen.cursor();
+            (row >= 0)
+                .then(|| screen.row_text(row as usize))
+                .unwrap_or_default()
+        };
+        let col = line.chars().count();
+        let (_, token) = word_before_cursor(&line, col);
+        let (bytes, names) = completion(&token, &cwd);
+        let names = names.map(|names| names.into_iter().take(8).collect::<Vec<_>>());
+        match (bytes, names) {
+            // Unique match (or a shared prefix) ready to send; list the names when several match.
+            (Some(bytes), names) => {
+                self.suggestions = names;
+                Some(bytes)
+            }
+            // Several matches but nothing new to type: eat the Tab and just open the list.
+            (None, Some(names)) => {
+                self.suggestions = Some(names);
+                Some(Vec::new())
+            }
+            // Nothing matches: hand the key back to the shell.
+            (None, None) => None,
+        }
+    }
+
+    /// Popup under the caret listing the folders an ambiguous `Tab` matched (like readline).
+    fn suggestions(&mut self, ctx: &egui::Context) {
+        let Some(names) = &self.suggestions else {
+            return;
+        };
+        let (cell_w, cell_h) = Self::cell_size(ctx, &self.font);
+        let (row, col) = self.screen().cursor();
+        let grid = pane_grid(self.pane_area);
+        // Keep the popup on screen; `min` before `max` so a narrow pane cannot invert the clamp.
+        let x = (grid.min.x + col as f32 * cell_w)
+            .min(grid.max.x - 160.0)
+            .max(grid.min.x);
+        let pos = Pos2::new(x, grid.min.y + (row.max(0) + 1) as f32 * cell_h);
+        let fill = self.palette.chrome();
+        let frame = egui::Frame::NONE
+            .fill(fill)
+            .stroke(Stroke::new(1.0, self.palette.chrome_strong()))
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        egui::Area::new(egui::Id::new("neoterm_completion"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain_to(self.pane_area)
+            .show(ctx, |ui| {
+                frame.show(ui, |ui| {
+                    for name in names {
+                        ui.label(egui::RichText::new(name).font(self.font.clone()));
+                    }
+                });
+            });
     }
 
     /// Draw one pane's grid; `focused` = the pane owning the keyboard (cursor + find mark).
@@ -6817,6 +6939,124 @@ fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
 /// Open a URL through the platform opener (ponytail: Linux `xdg-open` only).
 fn open_link(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
+}
+
+/// A plain `Tab` in this frame (no Ctrl/Alt); the completion path below consumes it.
+fn plain_tab(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key: Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.ctrl && !modifiers.alt
+        )
+    })
+}
+
+/// A plain key press that is not Tab; dismisses the completion list (a repeat Tab keeps it open).
+fn plain_key_other_than_tab(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if *key != Key::Tab && !modifiers.ctrl && !modifiers.alt
+        )
+    })
+}
+
+fn is_word_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'~' | b'/')
+}
+
+/// Command-line token the caret sits in; `start` is its byte offset in `line`.
+fn word_before_cursor(line: &str, col: usize) -> (usize, String) {
+    let caret = line
+        .char_indices()
+        .map(|(pos, ch)| (pos, ch.len_utf8()))
+        .take_while(|(pos, len)| *pos + *len <= col)
+        .map(|(pos, _)| pos + line[pos..].chars().next().unwrap().len_utf8())
+        .last()
+        .unwrap_or(0);
+    let bytes = line.as_bytes();
+    let mut start = caret;
+    while start > 0 && is_word_char(bytes[start - 1]) {
+        start -= 1;
+    }
+    if !line.is_char_boundary(start) || !line.is_char_boundary(caret) {
+        return (caret, String::new());
+    }
+    (start, line[start..caret].to_owned())
+}
+
+/// Folder names under `dir` that start with `prefix`, sorted.
+fn dir_matches(dir: &std::path::Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Tab on the command line: append the completion, and list the names when several match.
+/// Returns `(bytes to send, suggestion rows)`. `None` = nothing matches, so the shell's own
+/// Tab takes over.
+fn completion(token: &str, cwd: &str) -> (Option<Vec<u8>>, Option<Vec<String>>) {
+    let (dir, prefix) = match token.rsplit_once('/') {
+        Some((dir, prefix)) => match expand_dir(dir, cwd) {
+            Some(dir) => (dir, prefix),
+            None => return (None, None),
+        },
+        None => (std::path::PathBuf::from(cwd), token),
+    };
+    let names = dir_matches(&dir, prefix);
+    if names.is_empty() {
+        return (None, None);
+    }
+    if names.len() == 1 {
+        // Sole candidate: the whole name, a trailing `/`, and spaces escaped (`my dir` -> `my\ dir`).
+        let mut rest = names[0][prefix.len()..].to_owned();
+        rest.push('/');
+        if rest.contains(|ch: char| ch == ' ' || ch == '\'') {
+            rest = rest.replace(' ', "\\ ").replace('\'', "\\'");
+        }
+        return (Some(rest.into_bytes()), None);
+    }
+    let common = names.iter().skip(1).fold(names[0].clone(), |acc, name| {
+        acc.chars()
+            .zip(name.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(ch, _)| ch)
+            .collect::<String>()
+    });
+    let rest = common[prefix.len()..].to_owned();
+    let bytes = (!rest.is_empty()).then(|| rest.into_bytes());
+    (bytes, Some(names))
+}
+
+/// The directory a completion token points at, `~` expanded; relative paths join the cwd.
+fn expand_dir(dir: &str, cwd: &str) -> Option<std::path::PathBuf> {
+    let path = if dir.is_empty() {
+        std::path::PathBuf::from(cwd)
+    } else if dir.starts_with('~') {
+        crate::ssh::expand_home_path(dir)
+    } else if dir.starts_with('/') {
+        std::path::PathBuf::from(dir)
+    } else {
+        std::path::Path::new(cwd).join(dir)
+    };
+    path.is_dir().then_some(path)
 }
 
 /// Clamp a zoom factor into `ZOOM_MIN..=ZOOM_MAX`, rounded to the step.
@@ -7500,5 +7740,97 @@ mod settings_tests {
         assert_eq!(read.program(), "/bin/zsh");
         assert!(read.directory().unwrap().ends_with("/kerja"));
         std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    /// Poll the lock's worker until it settles; `true` = unlocked, `false` = gave up or refused.
+    fn wait(lock: &mut LockState) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if lock.poll() {
+                return true;
+            }
+            if lock.checking.is_none() {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn unlock_checks_off_thread_and_keeps_the_master() {
+        let profile = profile();
+        profile.set_master_password("hunter2").unwrap();
+
+        // Interactive start (empty password): locked, and no PBKDF2 paid up front.
+        let mut lock = LockState::new(profile.clone(), "");
+        assert!(!lock.unlocked);
+
+        // Wrong password: the worker rejects it and the field is cleared.
+        lock.input = "nope".to_owned();
+        lock.begin();
+        assert!(!wait(&mut lock), "password salah tidak boleh membuka");
+        assert!(lock.input.is_empty());
+
+        // Right password: unlocks and keeps the master for sealing/unsealing.
+        lock.input = "hunter2".to_owned();
+        lock.begin();
+        assert!(wait(&mut lock), "password benar harus membuka");
+        assert_eq!(lock.master, "hunter2");
+
+        // A relaunch with the password in `NEOTERM_MASTER_PASSWORD` skips the lock.
+        assert!(LockState::new(profile.clone(), "hunter2").unlocked);
+
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+
+    #[test]
+    fn word_before_cursor_takes_the_directory_token() {
+        assert_eq!(word_before_cursor("cd pro", 6), (3, "pro".to_owned()));
+        assert_eq!(
+            word_before_cursor("cd /etc/pa", 10),
+            (3, "/etc/pa".to_owned())
+        );
+        // Caret past a space starts a fresh token.
+        assert_eq!(word_before_cursor("cd ", 3), (3, String::new()));
+        // A space is not part of a name, so the token stops at the last one.
+        assert_eq!(word_before_cursor("ls a b", 6), (5, "b".to_owned()));
+    }
+
+    #[test]
+    fn complete_dirs_adds_a_slash_for_a_unique_folder() {
+        let root = std::env::temp_dir().join(format!("neoterm-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::create_dir_all(root.join("projectX")).unwrap();
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::create_dir_all(root.join("my dir")).unwrap();
+        std::fs::write(root.join("profile"), "not a dir").unwrap();
+        let cwd = root.to_str().unwrap();
+
+        // Unique match: the whole name plus `/`, nothing listed.
+        let (bytes, names) = completion("alp", cwd);
+        assert_eq!(bytes.as_deref(), Some(b"ha/".as_slice()));
+        assert_eq!(names, None);
+        // A space during completion is escaped, like bash.
+        assert_eq!(
+            completion("m", cwd).0.as_deref(),
+            Some(b"y\\ dir/".as_slice())
+        );
+        assert_eq!(
+            completion("my d", cwd).0.as_deref(),
+            Some(b"ir/".as_slice())
+        );
+        // Ambiguous: fill the shared prefix and list every folder that matches.
+        let (bytes, names) = completion("pro", cwd);
+        assert_eq!(bytes.as_deref(), Some(b"ject".as_slice()));
+        assert_eq!(
+            names.as_deref(),
+            Some(vec!["project".to_owned(), "projectX".to_owned()].as_slice())
+        );
+        // Files never match, and no match hands the key back to the shell.
+        assert_eq!(completion("prof", cwd), (None, None));
+        assert_eq!(completion("zzz", cwd), (None, None));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

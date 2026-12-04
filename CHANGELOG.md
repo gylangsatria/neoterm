@@ -5,6 +5,34 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-04
+
+### Fixed
+
+- **Unlock froze the window for ~0.2 s** — the master-password check ran PBKDF2
+  synchronously on the UI thread, so pressing Enter (or clicking Unlock) stalled
+  the repaint until the ~75 ms derivation finished; unsealing the sessions and the
+  password manager afterwards added two more derivations on the same thread. The
+  check now runs on a worker thread and the lock screen polls it, showing a spinner
+  while it is in flight, so typing and the window stay responsive.
+- **Tab showed the old branch after `git switch`** — the pane cached the branch and
+  only re-read it when the cwd changed, so a switch inside the same directory
+  (nightly → main) kept the stale name. The branch is now re-read from `.git/HEAD`
+  every frame, which is one small file read.
+
+### Added
+
+- **Folder completion on `Tab`** — a plain `Tab` on a local shell completes the
+  folder matching the token at the caret; a unique match is completed with a
+  trailing `/` (spaces escaped), while several matches fill the shared prefix and
+  list the candidates in a small popup under the caret (cleared on the next
+  keystroke). Nothing matching falls back to the shell's own completion; remote
+  sessions and the alt screen are left to the shell.
+- `packaging/clean.sh` removes build caches and temporary files (`target/`,
+  `packaging/build/`, `packaging/.cache/`, `dist/` with `--dist`, stray
+  `neoterm-*` dirs in `$TMPDIR`); `--dry-run` previews, nothing tracked is
+  touched. Documented in README §Cleanup.
+
 ## [0.4.0] — 2026-12-04
 
 ### Fixed

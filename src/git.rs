@@ -85,6 +85,19 @@ mod tests {
     }
 
     #[test]
+    fn branch_reflects_a_switch_without_a_cwd_change() {
+        let dir =
+            std::env::temp_dir().join(format!("neoterm-git-{}", crate::session::store::uuid()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/nightly\n").unwrap();
+        assert_eq!(branch(dir.to_str().unwrap()), Some("nightly".to_owned()));
+        // `git switch main` rewrites HEAD; the same call must pick it up (no cwd change).
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(branch(dir.to_str().unwrap()), Some("main".to_owned()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn head_names_the_branch_or_the_detached_hash() {
         assert_eq!(
             short_head("ref: refs/heads/nightly"),

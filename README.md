@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.0 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.1 (pre-1.0: usable, but not production-stable yet).
 
 ## Status
 
@@ -17,7 +17,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
 | SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
 | Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
-| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste |
+| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Tab` completes local folder names (a unique match gets a trailing `/`, multiple matches fill the shared prefix and pop a list) |
 | Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Sessions & secrets | JSON profiles under `$NEOTERM_HOME/profiles/<name>/` (default `~/.neoterm`), `--profile`, master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |
@@ -43,7 +43,7 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 157 tests, no framework
+cargo test                          # 158 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
@@ -174,7 +174,7 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | `data/statusbar.json` | NeoTerm's own statusbar config (JS `init` per button) |
 | `src/ui.rs` | egui renderer, tabs, keyboard encoder, mouse/clipboard, lock screen |
 | `rework/` | WindTerm dossier + `ROADMAP.md` + `out/*.json` data |
-| `packaging/` | `.deb`/`.AppImage` script, `.desktop`, AppStream XML, SVG + PNG icon |
+| `packaging/` | `.deb`/`.AppImage` build + `clean.sh`, `.desktop`, AppStream XML, SVG + PNG icon |
 
 Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -187,8 +187,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.4.0_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.4.0_x86_64.AppImage && ./dist/neoterm_0.4.0_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.4.1_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.4.1_x86_64.AppImage && ./dist/neoterm_0.4.1_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow
@@ -199,6 +199,22 @@ metadata. The AppImage bundles the binary plus `AppRun`, `.desktop`, `.DirIcon`
 and run through `APPIMAGE_EXTRACT_AND_RUN` so it works without FUSE. The script
 verifies both artifacts at the end (extracts the `.deb`, runs the binary inside,
 validates the `.desktop` and AppStream files).
+
+## Cleanup
+
+Build caches and temporary files pile up (`target/` alone reached 23 GB here).
+`packaging/clean.sh` removes them and nothing else:
+
+```bash
+packaging/clean.sh --dry-run   # preview what would go, with sizes
+packaging/clean.sh             # remove target/, packaging/build/, packaging/.cache/, /tmp/neoterm-*
+packaging/clean.sh --dist      # also drop dist/ (release artifacts; rebuild with package.sh)
+```
+
+It only touches explicit paths under the repo and this user's `neoterm-*` dirs
+in `$TMPDIR`; `src/`, `data/`, `rework/` and tracked files are never removed.
+`target/` holds the compiled binary, so the next `cargo build --release` starts
+from scratch (crate dependencies stay cached in `~/.cargo`).
 
 ## License
 

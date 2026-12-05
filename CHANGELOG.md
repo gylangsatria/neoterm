@@ -5,6 +5,28 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.2] — 2026-12-05
+
+### Fixed
+
+- **Arrow keys and Tab stole focus into the sidebar** — the terminal's egui focus
+  filter was inverted (`tab` / `horizontal_arrows` / `vertical_arrows` / `escape`
+  set to `false`, which is the "let focus move away" value) and `request_focus` ran
+  *after* `set_focus_lock_filter`, rebuilding the widget with the default filter
+  every frame. So Shift+arrow in the grid moved widget focus onto a sidebar button,
+  which looked clicked. The filter booleans are now `true` and focus is requested
+  before the lock, so the grid keeps the keyboard.
+
+### Added
+
+- **Shift+arrow text selection** — Shift+Left/Right/Up/Down extends a selection
+  from the cursor (xterm-style), wrapping across lines and clamped to the visible
+  rows; the key never reaches the PTY. `Ctrl+Shift+C` copies it. It is stored as
+  absolute grid points (`Screen::select_points`) so scrolling does not drift the
+  anchor, and a mouse click drops the anchor.
+- **Ctrl+Tab switches tabs** — `Ctrl+Tab` goes to the next tab and `Ctrl+Shift+Tab`
+  to the previous, both wrapping; a single open tab makes it a no-op.
+
 ## [0.4.1] — 2026-12-04
 
 ### Fixed

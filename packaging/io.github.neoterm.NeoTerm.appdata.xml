@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.2" date="2026-12-05">
+      <description>
+        <p>Shift+arrow text selection, Ctrl+Tab to switch tabs, and a fix so arrow keys/Tab no longer pull focus into the sidebar.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-04">
       <description>
         <p>Non-blocking unlock (no UI freeze), folder completion on Tab, and a live git branch in the pane header and tab.</p>

@@ -374,6 +374,24 @@ impl Screen {
         ))
     }
 
+    /// Cursor as an absolute grid point (`line` is negative while scrolled into history).
+    pub fn cursor_point(&self) -> Point {
+        self.term.renderable_content().cursor.point
+    }
+
+    /// Top and bottom visible lines in absolute grid coordinates.
+    pub fn viewport_lines(&self) -> (Line, Line) {
+        let offset = self.display_offset() as i32;
+        (Line(-offset), Line(self.screen_lines as i32 - 1 - offset))
+    }
+
+    /// Replace the selection with a simple one spanning two absolute grid points.
+    pub fn select_points(&mut self, anchor: Point, caret: Point) {
+        let mut selection = Selection::new(SelectionType::Simple, anchor, Side::Left);
+        selection.update(caret, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
     /// Assertable state: header + screen contents.
     pub fn dump(&self) -> String {
         let (row, col) = self.cursor();
@@ -583,6 +601,26 @@ mod tests {
         s.selection_update(0, 1);
         // Grid line -2 (scrollback) shows up as viewport row 0.
         assert_eq!(s.selection_rows(), Some((0, 0, 0, 1)));
+    }
+
+    #[test]
+    fn select_points_spans_absolute_cells() {
+        let mut s = Screen::new(12, 3, 100);
+        s.feed(b"hello world");
+        assert_eq!(s.cursor_point(), Point::new(Line(0), Column(11)));
+        s.select_points(Point::new(Line(0), Column(6)), Point::new(Line(0), Column(10)));
+        assert_eq!(s.selection_text().as_deref(), Some("world"));
+    }
+
+    #[test]
+    fn viewport_lines_follow_the_display_offset() {
+        let mut s = Screen::new(5, 3, 100);
+        for i in 0..10 {
+            s.feed(format!("L{i}\r\n").as_bytes());
+        }
+        assert_eq!(s.viewport_lines(), (Line(0), Line(2)));
+        s.scroll(2);
+        assert_eq!(s.viewport_lines(), (Line(-2), Line(0)));
     }
 
     #[test]

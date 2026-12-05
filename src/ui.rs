@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -1021,6 +1022,8 @@ struct View {
     id: usize,
     session: Box<dyn Session>,
     screen: Arc<Mutex<Screen>>,
+    /// Shift+arrow selection anchor + caret as absolute grid points; `None` when idle.
+    keyboard_sel: Option<(Point, Point)>,
 }
 
 impl View {
@@ -1030,6 +1033,7 @@ impl View {
             id,
             session,
             screen,
+            keyboard_sel: None,
         }
     }
 }
@@ -2576,6 +2580,35 @@ impl TermApp {
             clipboard_write(&text, true);
             clipboard_write(&text, false);
         }
+    }
+
+    /// Shift+arrow selection (xterm-style): extend one cell/line from the anchor.
+    fn keyboard_select(&mut self, key: Key) {
+        let view = self.tabs[self.active].active_mut();
+        let (columns, top, bottom) = {
+            let screen = view.screen.lock().unwrap();
+            let (top, bottom) = screen.viewport_lines();
+            (screen.columns(), top, bottom)
+        };
+        let (anchor, caret) = match view.keyboard_sel {
+            Some(pair) => pair,
+            None => {
+                let point = view.screen.lock().unwrap().cursor_point();
+                (point, point)
+            }
+        };
+        let moved = match key {
+            Key::ArrowLeft if caret.column.0 == 0 => Point::new(caret.line - 1, Column(columns - 1)),
+            Key::ArrowLeft => Point::new(caret.line, Column(caret.column.0 - 1)),
+            Key::ArrowRight if caret.column.0 + 1 >= columns => Point::new(caret.line + 1, Column(0)),
+            Key::ArrowRight => Point::new(caret.line, Column(caret.column.0 + 1)),
+            Key::ArrowUp => Point::new(caret.line - 1, caret.column),
+            Key::ArrowDown => Point::new(caret.line + 1, caret.column),
+            _ => caret,
+        };
+        let caret = Point::new(Line(moved.line.0.clamp(top.0, bottom.0)), moved.column);
+        view.keyboard_sel = Some((anchor, caret));
+        view.screen.lock().unwrap().select_points(anchor, caret);
     }
 
     /// Confirm dialog for an alt-screen paste; Enter = paste, Esc = cancel.
@@ -4854,7 +4887,7 @@ impl TermApp {
     }
 }
 
-/// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Shift+Tab).
+/// Shift `active` by `step`, wrapping over `count` tabs (Ctrl+Tab / Ctrl+Shift+Tab).
 fn wrap_tab(active: usize, step: isize, count: usize) -> usize {
     (active as isize + step).rem_euclid(count as isize) as usize
 }
@@ -5795,12 +5828,13 @@ impl eframe::App for TermApp {
         } else if zoom_keys.3 {
             self.set_zoom(ctx, 1.0);
         }
-        // Ctrl+Shift+T/W/Tab: new/close/next tab (egui-winit does not translate these).
+        // Ctrl+Shift+T/W: new/close tab; Ctrl+Tab next, Ctrl+Shift+Tab previous (egui-winit does not translate these).
         let tab_keys = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::T),
                 i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::W),
                 i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
+                i.consume_key(Modifiers::CTRL, Key::Tab),
             )
         });
         if tab_keys.0 {
@@ -5810,6 +5844,9 @@ impl eframe::App for TermApp {
             self.close_tab(self.active, ctx);
         }
         if tab_keys.2 {
+            self.cycle_tab(-1);
+        }
+        if tab_keys.3 {
             self.cycle_tab(1);
         }
         // Ctrl+Shift+B toggles the sidebar when its shortcut still holds the default.
@@ -5893,6 +5930,15 @@ impl eframe::App for TermApp {
         }
         // An open dialog owns the keyboard, not the PTY behind it.
         let dialog_open = self.dialog_open();
+        // Shift+arrows extend a text selection (xterm-style) and never reach the PTY.
+        let events: Vec<egui::Event> = if dialog_open {
+            events
+        } else {
+            for key in events.iter().filter_map(shift_arrow) {
+                self.keyboard_select(key);
+            }
+            events.into_iter().filter(|e| shift_arrow(e).is_none()).collect()
+        };
         // `terminal.altScreen.pasteDialog`: a multi-line paste into a TUI asks before running.
         let ask = self.settings.paste_dialog && mode.contains(TermMode::ALT_SCREEN);
         let (input, copy, confirm) = if dialog_open {
@@ -6291,16 +6337,17 @@ impl TermApp {
             return;
         }
         ui.memory_mut(|memory| {
+            // `request_focus` resets the filter, so it must run before the lock below.
+            memory.request_focus(grid);
             memory.set_focus_lock_filter(
                 grid,
                 egui::EventFilter {
-                    tab: false,
-                    horizontal_arrows: false,
-                    vertical_arrows: false,
-                    escape: false,
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
                 },
             );
-            memory.request_focus(grid);
         });
     }
 
@@ -6659,6 +6706,8 @@ impl TermApp {
         // A click (or drag start) moves the keyboard to this pane; `select_pane` does it by key.
         if response.clicked() || response.dragged() {
             self.tabs[self.active].active_pane = pane;
+            // A mouse selection replaces any keyboard one, so drop the stale anchor.
+            self.tabs[self.active].active_mut().keyboard_sel = None;
         }
         // The terminal owns the keyboard.
         self.claim_terminal_focus(ui, response.id);
@@ -6939,6 +6988,28 @@ fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
 /// Open a URL through the platform opener (ponytail: Linux `xdg-open` only).
 fn open_link(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
+}
+
+/// A Shift+arrow key press (no Ctrl/Alt); the selection path consumes it before the PTY.
+fn shift_arrow(event: &egui::Event) -> Option<Key> {
+    match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.shift
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(
+                key,
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+            ) =>
+        {
+            Some(*key)
+        }
+        _ => None,
+    }
 }
 
 /// A plain `Tab` in this frame (no Ctrl/Alt); the completion path below consumes it.

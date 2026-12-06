@@ -24,6 +24,17 @@ pub trait Session: Send {
     fn cwd(&self) -> Option<String> {
         None
     }
+
+    /// Host behind a remote session, for the statusbar sysmon; `None` = local.
+    fn sysmon_peer(&self) -> Option<String> {
+        None
+    }
+
+    /// Start a worker sampling `/proc` on the remote end; `false` = unsupported.
+    fn spawn_sysmon(&self, sender: std::sync::mpsc::Sender<String>) -> bool {
+        let _ = sender;
+        false
+    }
 }
 
 /// Feed bytes into the grid and return the engine's reply for the peer.

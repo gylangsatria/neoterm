@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.3" date="2026-12-06">
+      <description>
+        <p>CPU/MEM sparkline in the statusbar that follows the active tab: local /proc, or an SSH exec worker with the peer host in the label.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-05">
       <description>
         <p>Shift+arrow text selection, Ctrl+Tab to switch tabs, and a fix so arrow keys/Tab no longer pull focus into the sidebar.</p>

@@ -5,7 +5,15 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.2 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.3 (pre-1.0: usable, but not production-stable yet).
+
+## Screenshots
+
+![NeoTerm window with the sidebar, tabs and the CPU/MEM statusbar](docs/screenshot-window.png)
+
+![About dialog](docs/screenshot-about.png)
+
+![Lock screen](docs/screenshot-lock.png)
 
 ## Status
 
@@ -24,7 +32,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
 | SFTP | filer list + transfer queue (`russh-sftp`), upload/download/stat/remove/mkdir/rename/chmod, resume + recursive folders, progress/pause/cancel, remote pane (`--sftp`) |
 | Telnet | RFC 854 subset (no external lib): `SGA`/`ECHO`/`TTYPE`/`NAWS` negotiation, IAC unescaping (`--telnet`) |
-| Tabs & panes | script-free tabs (`Ctrl+Shift+T` new / `Ctrl+Shift+W` close, `Ctrl+Tab` next / `Ctrl+Shift+Tab` previous, wrapping) with per-tab title/grid, the git branch of each pane’s cwd shown after the directory (`~/P/neoterm (nightly)`, read from `.git/HEAD`, detached HEAD = short hash; the cwd is OSC 7 or `/proc/<pid>/cwd`), a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) |
+| Tabs & panes | script-free tabs (`Ctrl+Shift+T` new / `Ctrl+Shift+W` close, `Ctrl+Tab` next / `Ctrl+Shift+Tab` previous, wrapping) with per-tab title/grid, the git branch of each pane’s cwd shown after the directory (`~/P/neoterm (nightly)`, read from `.git/HEAD`, detached HEAD = short hash; the cwd is OSC 7 or `/proc/<pid>/cwd`), a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) with a CPU/MEM sparkline on its right that follows the active tab (`src/sysmon.rs`: local `/proc` on Shell/Telnet, SSH exec sampling on SSH, host shown in the label) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing; `＋`/file icons create a folder or file, right-click a row to rename or delete) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, `Ctrl`+wheel, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
 | Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
@@ -43,11 +51,11 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 158 tests, no framework
+cargo test                          # 167 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 0.4.0
+./target/release/neoterm --version                      # 0.4.3
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -187,8 +195,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.4.2_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.4.2_x86_64.AppImage && ./dist/neoterm_0.4.2_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.4.3_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.4.3_x86_64.AppImage && ./dist/neoterm_0.4.3_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

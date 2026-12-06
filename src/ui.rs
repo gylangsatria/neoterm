@@ -1,6 +1,6 @@
 //! egui renderer for one session + keyboard input -> PTY bytes (cells drawn per run).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use crate::session::Session;
 use crate::session::store::{Profile, StoredPassword};
 use crate::sftp::human_size;
 use crate::statusbar::Statusbar;
+use crate::sysmon::{HISTORY, Sysmon};
 use crate::term::{Request, Screen};
 use crate::theme::Theme;
 
@@ -941,6 +942,10 @@ fn split_of(value: &str) -> Option<crate::panes::Split> {
 /// Inner padding of the bar panels (menu, tabs, find, status); one value keeps their edges aligned.
 const PANEL_PAD: f32 = 6.0;
 
+/// Sparkline box in the statusbar (`status_bar`).
+const SPARK_W: f32 = 88.0;
+const SPARK_H: f32 = 14.0;
+
 /// Sidebar drag limits; the width persists as `ui.sidebarWidth`.
 const SIDEBAR_MIN: f32 = 180.0;
 const SIDEBAR_MAX: f32 = 520.0;
@@ -1152,6 +1157,13 @@ impl Drop for Tab {
     }
 }
 
+/// Remote sysmon of the active SSH tab: worker receiver + host + parsed history.
+struct RemoteSysmon {
+    rx: mpsc::Receiver<String>,
+    host: String,
+    data: Sysmon,
+}
+
 struct TermApp {
     tabs: Vec<Tab>,
     active: usize,
@@ -1163,6 +1175,13 @@ struct TermApp {
     status_at: Instant,
     /// Error notice hold-until instant (see `show_status`).
     notice_at: Option<Instant>,
+    /// CPU/memory history behind the statusbar sparkline (`src/sysmon.rs`).
+    sysmon: Sysmon,
+    /// Active tab + host whose sysmon is shown; `None` = local. A change drops the worker.
+    remote_peer: Option<(usize, String)>,
+    remote_sysmon: Option<RemoteSysmon>,
+    /// Spawn backoff, so a dead worker is not retried every frame.
+    remote_retry_at: Instant,
     /// Idle auto-lock (M7): last activity + threshold; `Duration::ZERO` disables it.
     last_activity: Instant,
     idle: Duration,
@@ -1524,6 +1543,7 @@ impl TermApp {
 
     /// Recompute the status line through JS; called every 500 ms, not every frame.
     fn refresh_status(&mut self) {
+        self.sysmon.sample();
         // A fresh notice must outlive the 500 ms status refresh.
         if self.notice_at.is_some_and(|until| Instant::now() < until) {
             return;
@@ -1541,6 +1561,52 @@ impl TermApp {
             Err(error) => format!("statusbar: {error}"),
         };
         self.status_at = Instant::now();
+    }
+
+    /// Follow the active tab: local `/proc`, or a worker reading `/proc` over SSH.
+    /// The SSH exec runs on its own runtime, never on the UI thread.
+    fn sync_sysmon(&mut self) {
+        let peer = self.tabs[self.active]
+            .active()
+            .session
+            .sysmon_peer()
+            .map(|host| (self.active, host));
+        if peer != self.remote_peer {
+            self.remote_peer = peer.clone();
+            self.remote_sysmon = None;
+            self.remote_retry_at = Instant::now();
+        }
+        let Some((_, host)) = peer else {
+            return;
+        };
+        let mut dead = false;
+        if let Some(remote) = &mut self.remote_sysmon {
+            loop {
+                match remote.rx.try_recv() {
+                    Ok(text) => remote.data.feed(&text),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if dead {
+            self.remote_sysmon = None;
+        }
+        if self.remote_sysmon.is_some() || Instant::now() < self.remote_retry_at {
+            return;
+        }
+        self.remote_retry_at = Instant::now() + Duration::from_secs(1);
+        let (tx, rx) = mpsc::channel();
+        if self.tabs[self.active].active().session.spawn_sysmon(tx) {
+            self.remote_sysmon = Some(RemoteSysmon {
+                rx,
+                host,
+                data: Sysmon::default(),
+            });
+        }
     }
 
     /// Active tab's working directory from OSC 7; `None` until the shell reports one.
@@ -2822,7 +2888,7 @@ impl TermApp {
             });
     }
 
-    /// Script status line; the bottom panel must be added before `CentralPanel`.
+    /// Script status line + the CPU/MEM sparkline; the bottom panel must be added before `CentralPanel`.
     fn status_bar(&self, ctx: &egui::Context) {
         if self.status_line.is_empty() {
             return;
@@ -2831,8 +2897,55 @@ impl TermApp {
         egui::TopBottomPanel::bottom("statusbar")
             .frame(egui::Frame::NONE.fill(chrome).inner_margin(PANEL_PAD))
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&self.status_line).color(self.palette.fg));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Right-to-left: the first block added lands on the far right.
+                        let (cpu, mem, host) = match &self.remote_sysmon {
+                            Some(remote) => (
+                                remote.data.cpu(),
+                                remote.data.mem(),
+                                Some(remote.host.as_str()),
+                            ),
+                            None => (self.sysmon.cpu(), self.sysmon.mem(), None),
+                        };
+                        let labelled = |name: &str| match host {
+                            Some(host) => format!("{host} {name}"),
+                            None => name.to_owned(),
+                        };
+                        self.stat_block(ui, &labelled("MEM"), mem, self.palette.ansi[13]);
+                        ui.add_space(10.0);
+                        self.stat_block(ui, &labelled("CPU"), cpu, self.palette.ansi[14]);
+                    });
+                });
             });
+    }
+
+    /// Label + sparkline of one stat; newest sample on the right edge.
+    fn stat_block(&self, ui: &mut egui::Ui, name: &str, values: &VecDeque<f32>, color: Color32) {
+        let text = match values.back().copied() {
+            Some(value) => format!("{name} {value:.0}%"),
+            None => format!("{name} --"),
+        };
+        ui.label(egui::RichText::new(text).size(11.0).color(color));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(SPARK_W, SPARK_H), egui::Sense::hover());
+        // Keep the box a shade off the bar, so the label stays the strongest mark.
+        let background = blend(self.palette.chrome(), self.palette.fg, 0.08);
+        ui.painter().rect_filled(rect, 2.0, background);
+        let count = values.len();
+        if count == 0 {
+            return;
+        }
+        let step = rect.width() / HISTORY as f32;
+        for (index, value) in values.iter().enumerate() {
+            let height = rect.height() * (value / 100.0).clamp(0.0, 1.0);
+            let x = rect.right() - (count - index) as f32 * step;
+            let bar = Rect::from_min_size(
+                egui::pos2(x, rect.bottom() - height),
+                egui::vec2(step.max(1.0), height),
+            );
+            ui.painter().rect_filled(bar, 0.0, color);
+        }
     }
 
     /// Left sidebar (MobaXterm style): a vertical icon rail + the active pane.
@@ -5471,6 +5584,10 @@ impl TermApp {
             status_line: String::new(),
             status_at: Instant::now(),
             notice_at: None,
+            sysmon: Sysmon::default(),
+            remote_peer: None,
+            remote_sysmon: None,
+            remote_retry_at: Instant::now(),
             last_activity: Instant::now(),
             idle: Duration::from_secs_f32(idle),
             protocol,
@@ -5992,6 +6109,7 @@ impl eframe::App for TermApp {
         self.pane_rename_dialog(ctx);
         self.tab_rename_dialog(ctx);
 
+        self.sync_sysmon();
         // The JS statusbar recomputes every 500 ms (costly); the title follows the active tab.
         if self.status_at.elapsed() >= Duration::from_millis(500) {
             self.refresh_status();

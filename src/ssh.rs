@@ -258,7 +258,8 @@ pub struct SshSession {
     writer: Arc<ChannelWriteHalf<client::Msg>>,
     /// Intermediate jump handles must stay alive; dropping one closes the connection.
     jumps: Vec<Handle<Client>>,
-    handle: Handle<Client>,
+    /// `Arc` so the sysmon worker can hold the handle without borrowing the session.
+    handle: Arc<Handle<Client>>,
     screen: Arc<Mutex<Screen>>,
     /// Set by the reader task when the channel hits EOF/close.
     closed: Arc<std::sync::atomic::AtomicBool>,
@@ -313,7 +314,7 @@ impl SshSession {
             runtime: runtime.handle().clone(),
             writer: parts.writer,
             jumps: parts.jumps,
-            handle: parts.handle,
+            handle: Arc::new(parts.handle),
             screen: parts.screen,
             closed: parts.closed,
             chain: parts.chain,
@@ -439,6 +440,23 @@ impl SshSession {
     }
 }
 
+/// Read `/proc/stat` + `/proc/meminfo` over one exec channel; parsed by `sysmon::feed`.
+async fn remote_sample(handle: &Handle<Client>) -> Result<String, Box<dyn std::error::Error>> {
+    let mut channel = handle.channel_open_session().await?;
+    channel
+        .exec(true, "cat /proc/stat; cat /proc/meminfo".to_owned())
+        .await?;
+    let mut out = Vec::new();
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::Data { data } => out.extend_from_slice(&data),
+            ChannelMsg::Eof | ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// Check a key file; the error text goes straight into the session dialog.
 pub fn validate_identity(path: &str, passphrase: Option<&str>) -> Result<(), String> {
     load_identity(path, passphrase)
@@ -557,7 +575,7 @@ impl SshSession {
         // Drop the old handle/jumps only after the new ones exist.
         self.writer = parts.writer;
         self.jumps = parts.jumps;
-        self.handle = parts.handle;
+        self.handle = Arc::new(parts.handle);
         self.closed = parts.closed;
         self.exited = false;
         Ok(())
@@ -623,6 +641,32 @@ impl Session for SshSession {
             self.exited = true;
         }
         self.exited
+    }
+
+    fn sysmon_peer(&self) -> Option<String> {
+        self.chain.last().map(|endpoint| endpoint.host.clone())
+    }
+
+    fn spawn_sysmon(&self, sender: std::sync::mpsc::Sender<String>) -> bool {
+        let handle = Arc::clone(&self.handle);
+        let closed = Arc::clone(&self.closed);
+        self.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if closed.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                match tokio::time::timeout(Duration::from_secs(2), remote_sample(&handle)).await {
+                    Ok(Ok(text)) => {
+                        if sender.send(text).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => break,
+                }
+            }
+        });
+        true
     }
 }
 

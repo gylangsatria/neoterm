@@ -5,6 +5,20 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.3] — 2026-12-06
+
+### Added
+
+- **Statusbar system stats** — a CPU/MEM sparkline sits at the right end of the
+  status line, opposite the JS-driven `41x136 | Local | Shell | Connected` text.
+  It follows the active tab: local `/proc` on Shell/Telnet, and on SSH a worker
+  runs `cat /proc/stat; cat /proc/meminfo` through an exec channel (1 s interval,
+  2 s timeout) and sends the dump back to the UI without blocking repaints. SSH
+  labels carry the peer host (`server CPU`), local labels stay `CPU`/`MEM`. The
+  ring holds 60 samples (`src/sysmon.rs`), with no new dependencies.
+- `Session::sysmon_peer` and `Session::spawn_sysmon` let a transport publish
+  remote stats; PTY and Telnet keep the local source.
+
 ## [0.4.2] — 2026-12-05
 
 ### Fixed

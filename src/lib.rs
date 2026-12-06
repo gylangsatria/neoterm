@@ -11,6 +11,7 @@ pub mod session;
 pub mod sftp;
 pub mod ssh;
 pub mod statusbar;
+pub mod sysmon;
 pub mod telnet;
 pub mod term;
 pub mod theme;

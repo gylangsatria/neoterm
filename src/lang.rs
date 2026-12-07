@@ -266,11 +266,13 @@ pub enum L {
     MoveRight,
     CloseTab,
     RenameTab,
+    HintMode,
+    HintCopied,
 }
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 199] = [
+static EN_ID: [(&str, &str); 201] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -470,6 +472,8 @@ static EN_ID: [(&str, &str); 199] = [
     ("Move right", "Geser kanan"),
     ("Close tab", "Tutup tab"),
     ("Rename Tab", "Ubah Nama Tab"),
+    ("Hint mode: press a label, Esc cancels", "Mode hint: tekan label, Esc batal"),
+    ("Copied", "Disalin"),
 ];
 
 /// Every `(English, translation)` pair, in table order; the script engine builds its
@@ -563,7 +567,7 @@ mod tests {
     #[test]
     fn every_key_indexes_its_own_row() {
         // `L` is a positional index into `EN_ID`; a mismatch swaps two dialogs' strings.
-        let count = L::RenameTab as usize + 1;
+        let count = L::HintCopied as usize + 1;
         assert_eq!(count, EN_ID.len(), "L dan EN_ID tidak sejajar");
         assert_eq!(t(Lang::En, L::Upload), "Upload");
         assert_eq!(t(Lang::En, L::Download), "Download");

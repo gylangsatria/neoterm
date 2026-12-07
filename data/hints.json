@@ -1,0 +1,6 @@
+[
+  { "name": "url", "pattern": "https?://[^\\s\"'<>]+", "action": "open" },
+  { "name": "path", "pattern": "(?:~|\\.{0,2})/[A-Za-z0-9._@%+~/-]+", "action": "open" },
+  { "name": "ipv4", "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}", "action": "copy" },
+  { "name": "email", "pattern": "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "action": "copy" }
+]

@@ -5,6 +5,34 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.4] — 2026-12-07
+
+### Added
+
+- **GPU rendering, event-driven frames** — the renderer was already egui/eframe on
+  OpenGL (`glow`); what was missing for "heavy output, low latency" was the frame
+  source. The PTY/SSH/telnet reader threads now wake the window through
+  `Screen::set_wake` (armed per pane by `TermApp::arm_wake`), so new bytes paint on
+  the next frame instead of the next 16 ms tick, and an idle window no longer
+  re-renders at 60 fps (the remaining `request_repaint_after` only serves the cursor
+  blink and the 500 ms statusbar). Help → About shows the live
+  `OpenGL <version> · <driver>` string read from the current GL context.
+- **Regex hints** — `data/hints.json` (overridable by `$NEOTERM_HOME/hints.json`)
+  marks any visible text that matches a regex: `url`/`path` open through
+  `xdg-open`, `ipv4`/`email` go to the clipboard. `Ctrl+Shift+H` labels up to 36
+  matches and the label key runs the action, `Esc` leaves, other keys still reach
+  the shell; `Ctrl+hover`/`Ctrl+click` work without hint mode (gated by
+  `terminal.hotSpot`, and an OSC 8 link under the pointer still wins). Matching
+  reuses alacritty's `RegexSearch` (linear-time regex-automata), compiled once per
+  rule set; a rule that does not compile is a startup error, not a silent miss.
+- **Autosuggestion** — the app follows the line it sends to the shell, so it can offer the
+  newest matching command (this run first, then the shell history file) as dim ghost text
+  after the caret; `End`/`Right` takes it. A line is only remembered when the shell echoed
+  it back, so a password prompt (echo off) never enters the history, and any key that moves
+  the caret out of view (arrows, `Ctrl+A`, a shell-side `Tab`) hides the ghost until the
+  next `Enter` instead of guessing. The history file is re-read at most every 2 s while
+  something is typed, newest 2000 lines.
+
 ## [0.4.3] — 2026-12-06
 
 ### Added

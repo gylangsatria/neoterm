@@ -72,11 +72,7 @@ impl LocalSession {
                 match output.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let replies = {
-                            let mut screen = sink.lock().unwrap();
-                            screen.feed(&buf[..n]);
-                            screen.events().take_replies()
-                        };
+                        let replies = crate::session::feed(&sink, &buf[..n]);
                         // DA/DSR replies must go back to the program.
                         if !replies.is_empty() {
                             let _ = replies_out.lock().unwrap().write_all(&replies);

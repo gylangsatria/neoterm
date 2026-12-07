@@ -10,6 +10,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
+use eframe::glow::HasContext as _;
 
 use crate::data::Registry;
 use crate::lang::{L, Lang, t};
@@ -961,6 +962,9 @@ const ZOOM_STEP: f32 = 0.1;
 /// Project homepage; shown in Help -> About and used by the appdata file.
 const HOMEPAGE: &str = "https://github.com/gylangsatria/neoterm";
 
+/// Lines this run's ghost text keeps before dropping the oldest (the file supplies the rest).
+const SUBMITTED_KEEP: usize = 200;
+
 fn find_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0xd0, 0x90, 0x20, 0xa0)
 }
@@ -1211,6 +1215,14 @@ struct TermApp {
     query: String,
     find_error: Option<String>,
     find_range: Option<(i32, usize, i32, usize)>,
+    /// Regex hints (`data/hints.json`): rules, the label overlay, and the spans it marks.
+    hints: crate::hints::Hints,
+    hint_mode: bool,
+    hint_spans: Vec<(usize, usize, usize, usize)>,
+    /// GL renderer/version reported by eframe, read once for Help -> About.
+    renderer: Option<String>,
+    /// Repaint hook handed to the reader threads, so output wakes the UI instead of a 60 fps poll.
+    wake: Option<crate::term::Wake>,
     /// Lock screen; `None` = unlocked from the start. See `LockState`.
     lock: Option<LockState>,
     /// WindTerm-style left sidebar: sessions / file explorer / command history.
@@ -1249,6 +1261,16 @@ struct TermApp {
     pending_paste: Option<String>,
     /// Folder matches shown under the caret after an ambiguous `Tab`; cleared on the next keystroke.
     suggestions: Option<Vec<String>>,
+    /// The line the shell has so far, as far as the keys we sent let us follow it.
+    typed: String,
+    /// False once a key we cannot follow (arrow, Ctrl+A, a paste wrapper) touched the line.
+    typed_known: bool,
+    /// `(tab, pane)` the `typed` buffer belongs to; another pane starts a new line.
+    typed_at: (usize, usize),
+    /// Commands submitted this run, newest last; the ghost text prefers these over the file.
+    submitted_history: Vec<String>,
+    /// History text drawn dim after the caret; `End`/`Right` sends it to the shell.
+    ghost: Option<String>,
     /// GUI Settings dialog state (`Window.OpenSettings` / Ctrl+Shift+,).
     settings_open: bool,
     /// Password manager dialog (`Application.PasswordManager`): open flag + add/edit form.
@@ -2022,6 +2044,9 @@ impl TermApp {
                 ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
                 ui.label(t(lang, L::AboutDesc));
                 ui.separator();
+                if let Some(renderer) = &self.renderer {
+                    ui.label(egui::RichText::new(renderer).weak());
+                }
                 if ui.link(HOMEPAGE).clicked() {
                     open_link(HOMEPAGE);
                 }
@@ -2645,6 +2670,81 @@ impl TermApp {
         if let Some(text) = self.screen().selection_text() {
             clipboard_write(&text, true);
             clipboard_write(&text, false);
+        }
+    }
+
+    /// Hand every pane's reader thread the repaint hook; a new pane gets it on its first frame.
+    fn arm_wake(&mut self, ctx: &egui::Context) {
+        if self.wake.is_none() {
+            let ctx = ctx.clone();
+            self.wake = Some(Arc::new(move || ctx.request_repaint()));
+        }
+        let Some(wake) = self.wake.as_ref() else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            for view in &mut tab.views {
+                let mut screen = view.screen.lock().unwrap();
+                if !screen.has_wake(wake) {
+                    screen.set_wake(Arc::clone(wake));
+                }
+            }
+        }
+    }
+
+    /// Keyboard half of hint mode: a label activates its hint, Esc leaves, anything else types.
+    fn hint_keys(&mut self, events: Vec<egui::Event>) -> Vec<egui::Event> {
+        let mut rest = Vec::new();
+        for event in events {
+            if matches!(&event, egui::Event::Key { key: Key::Escape, pressed: true, .. }) {
+                self.hint_mode = false;
+                continue;
+            }
+            let label = match &event {
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.alt && !modifiers.shift =>
+                {
+                    key_char(*key)
+                }
+                _ => None,
+            };
+            let hit = label.and_then(|ch| {
+                (0..self.hint_spans.len()).find(|index| hint_label(*index) == Some(ch))
+            });
+            if let Some(index) = hit {
+                self.activate(index);
+                self.hint_mode = false;
+                // The `Text` twin of this press belongs to the hint, not to the shell.
+                return Vec::new();
+            }
+            if matches!(&event, egui::Event::Key { pressed: true, .. }) {
+                self.hint_mode = false;
+            }
+            rest.push(event);
+        }
+        rest
+    }
+
+    /// Run the hint behind a label: the text comes from the grid cells it marked.
+    fn activate(&mut self, index: usize) {
+        let Some(&(rule, row, start, end)) = self.hint_spans.get(index) else {
+            return;
+        };
+        let text = self.screen().span_text(row, start, end);
+        if !text.is_empty() {
+            self.activate_hint(rule, &text);
+        }
+    }
+
+    /// A hint's action: `open` goes through `xdg-open` (URL/path), anything else is copied.
+    fn activate_hint(&mut self, rule: usize, text: &str) {
+        match self.hints.rule(rule).map(|rule| rule.action) {
+            Some(crate::hints::Action::Open) => open_link(text),
+            _ => {
+                clipboard_write(text, false);
+                let message = format!("{} {text}", self.tr(L::HintCopied));
+                self.show_status(&message);
+            }
         }
     }
 
@@ -5613,6 +5713,12 @@ impl TermApp {
             query: String::new(),
             find_error: None,
             find_range: None,
+            hints: crate::hints::Hints::load(),
+            // `NEOTERM_HINTS=1`: start with the hint labels on (used for snapshots).
+            hint_mode: std::env::var("NEOTERM_HINTS").is_ok(),
+            hint_spans: Vec::new(),
+            renderer: None,
+            wake: None,
             lock,
             sidebar_open: settings.sidebar,
             lang: settings.lang,
@@ -5653,6 +5759,11 @@ impl TermApp {
             pending_password: None,
             pending_paste: None,
             suggestions: None,
+            typed: String::new(),
+            typed_known: true,
+            typed_at: (0, 0),
+            submitted_history: Vec::new(),
+            ghost: None,
             // `text.zoomFactor` from the profile (or `NEOTERM_ZOOM`), applied after `app` exists.
             zoom: 1.0,
             pane_area: Rect::NOTHING,
@@ -5875,7 +5986,21 @@ impl TermApp {
 }
 
 impl eframe::App for TermApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Frames come from input plus the reader threads (`arm_wake`), not a fixed 60 fps poll.
+        self.arm_wake(ctx);
+        if self.renderer.is_none()
+            && let Some(gl) = frame.gl()
+        {
+            // SAFETY: eframe runs `update` with this GL context current on this thread.
+            self.renderer = Some(unsafe {
+                format!(
+                    "OpenGL {} · {}",
+                    gl.get_parameter_string(eframe::glow::VERSION),
+                    gl.get_parameter_string(eframe::glow::RENDERER),
+                )
+            });
+        }
         if self.session().poll_exit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -5980,6 +6105,14 @@ impl eframe::App for TermApp {
         if self.tabs.is_empty() {
             return;
         }
+        // A followed line belongs to the pane that typed it; another pane starts empty.
+        let line_at = (self.active, self.tabs[self.active].active_pane);
+        if self.typed_at != line_at {
+            self.typed_at = line_at;
+            self.typed.clear();
+            self.typed_known = true;
+            self.ghost = None;
+        }
 
         // Ctrl+Shift+E/O/X: split the active pane right/down, close it (dialogs keep their keys).
         if !self.dialog_open() {
@@ -6036,11 +6169,36 @@ impl eframe::App for TermApp {
             }
         }
 
+        // Ctrl+Shift+H: label the regex hints (`terminal.hotSpot`-style) for keyboard or click.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::H)) {
+            self.hint_mode = !self.hint_mode;
+            self.hint_spans.clear();
+            if self.hint_mode {
+                self.show_status(self.tr(L::HintMode));
+            }
+        }
+
         // Settings clipboard/dialog shortcuts: `keymaps.*` from the profile (GUI-editable).
         self.toggle_shortcuts(ctx);
 
         let modifiers = ctx.input(|i| i.modifiers);
         let events = ctx.input(|i| i.events.clone());
+        // Hint mode owns its label keys; a dialog keeps the keyboard even in hint mode.
+        let events = if self.hint_mode && !self.dialog_open() {
+            self.hint_keys(events)
+        } else {
+            events
+        };
+        // Ghost text from history (fish-style): `End`/`Right` on the line takes it. This frame
+        // accepts with the text computed last frame, i.e. before any key below was applied.
+        if self.dialog_open() {
+            self.ghost = None;
+        }
+        let mut events = events;
+        let accepted = self.ghost.is_some() && takes_the_ghost(&events);
+        if accepted {
+            events.retain(|event| !is_accept_key(event));
+        }
         // The completion list is a fleeting hint: any key other than a plain Tab hides it.
         if self.suggestions.is_some() && plain_key_other_than_tab(&events) {
             self.suggestions = None;
@@ -6065,6 +6223,10 @@ impl eframe::App for TermApp {
         } else {
             encode_all(&events, mode, modifiers, ask)
         };
+        let mut input = input;
+        if accepted && let Some(tail) = self.ghost.take() {
+            input.extend_from_slice(tail.as_bytes());
+        }
         if let Some(text) = confirm {
             self.pending_paste = Some(text);
         }
@@ -6077,8 +6239,16 @@ impl eframe::App for TermApp {
         }
 
         if !input.is_empty() {
+            // Follow the line before the bytes leave, so the echo check sees the grid the shell left.
+            self.track_line(&input, mode);
             let _ = self.session().write(&input);
         }
+        // Recomputed after this frame's keys, so the ghost painted below is never a keystroke old.
+        self.ghost = if dialog_open {
+            None
+        } else {
+            self.autosuggest(mode)
+        };
 
         // Answer engine requests (OSC 52/size/color) + apply OSC 52 writes.
         {
@@ -6114,10 +6284,11 @@ impl eframe::App for TermApp {
         if self.status_at.elapsed() >= Duration::from_millis(500) {
             self.refresh_status();
         }
-        // The shell appends to its history file as commands run; reload while the pane is open.
-        if self.sidebar_open
-            && self.sidebar_mode == SidebarMode::History
-            && self.history_at.elapsed() >= Duration::from_secs(1)
+        // The shell appends to its history file as commands run; reload while it is read.
+        let history_open = self.sidebar_open && self.sidebar_mode == SidebarMode::History;
+        let typing = !self.typed.is_empty();
+        if (history_open && self.history_at.elapsed() >= Duration::from_secs(1))
+            || (typing && self.history_at.elapsed() >= Duration::from_secs(2))
         {
             self.load_history();
         }
@@ -6126,8 +6297,22 @@ impl eframe::App for TermApp {
         self.terminal_body(ctx, cell_w, cell_h, mode);
         self.window_resize_zones(ctx);
 
-        // ponytail: repaint at 60fps; switch to a reader-thread wake-up if CPU is wasteful.
-        ctx.request_repaint_after(Duration::from_millis(16));
+        // Output wakes the UI at once (`session::feed`); the tick below only serves the cursor
+        // blink and the 500 ms statusbar, so an idle window stops burning frames. A drag or a
+        // running SFTP transfer needs frames too (autoscroll and progress move without input).
+        let busy = ctx.input(|i| i.pointer.any_down())
+            || self
+                .tabs
+                .iter()
+                .any(|tab| tab.queue.as_ref().is_some_and(|queue| queue.active() > 0));
+        let tick = if busy {
+            16
+        } else if self.settings.caret_blink {
+            250
+        } else {
+            500
+        };
+        ctx.request_repaint_after(Duration::from_millis(tick));
     }
 }
 
@@ -6264,8 +6449,17 @@ impl TermApp {
                 }
                 for (id, rect, screen) in &screens {
                     let grid = pane_grid(*rect);
-                    let guard = screen.lock().unwrap();
-                    self.paint(ui, *rect, grid, cell_w, cell_h, &guard, *id == focused);
+                    let mut guard = screen.lock().unwrap();
+                    let spans = if self.hint_mode {
+                        guard.hint_spans(&self.hints.patterns())
+                    } else {
+                        Vec::new()
+                    };
+                    if *id == focused {
+                        self.hint_spans = spans.clone();
+                    }
+                    let ghost = self.ghost.clone();
+                    self.paint(ui, *rect, grid, cell_w, cell_h, &guard, *id == focused, &spans, ghost);
                     drop(guard);
                     let (cwd, git) = self.tabs[self.active].cwd_and_branch(*id);
                     Self::pane_header(
@@ -6469,6 +6663,47 @@ impl TermApp {
         });
     }
 
+    /// Follow the bytes going to the shell, so the ghost text knows what is already typed.
+    fn track_line(&mut self, input: &[u8], mode: TermMode) {
+        if mode.contains(TermMode::ALT_SCREEN) {
+            self.typed.clear();
+            self.typed_known = false;
+            return;
+        }
+        let Some(line) = follow_line(&mut self.typed, &mut self.typed_known, input) else {
+            return;
+        };
+        if line.trim().is_empty() || !self.echoed(&line) {
+            return;
+        }
+        self.submitted_history.push(line);
+        if self.submitted_history.len() > SUBMITTED_KEEP {
+            self.submitted_history.remove(0);
+        }
+    }
+
+    /// Did the shell echo the line? A password prompt turns echo off, and those lines are not kept.
+    fn echoed(&self, line: &str) -> bool {
+        let screen = self.screen();
+        let (row, _) = screen.cursor();
+        row >= 0 && screen.row_text(row as usize).contains(line)
+    }
+
+    /// Fish-style ghost text: the newest known command that extends the line typed so far.
+    fn autosuggest(&self, mode: TermMode) -> Option<String> {
+        if self.protocol != "Shell" || mode.contains(TermMode::ALT_SCREEN) || !self.typed_known {
+            return None;
+        }
+        // ponytail: newest 2000 history lines only; a longer file needs an index, not a scan.
+        let lines = self
+            .submitted_history
+            .iter()
+            .rev()
+            .chain(self.history.iter().rev().take(2000))
+            .map(String::as_str);
+        ghost_text(lines, &self.typed)
+    }
+
     /// App-side completion for a plain `Tab` on a local shell: send the folders that match the
     /// token at the caret (a unique one gets a trailing `/`) and list the names when several
     /// match. `None` = let the shell do it (remote/alt-screen, no match), so bash's own Tab works.
@@ -6550,6 +6785,8 @@ impl TermApp {
         cell_h: f32,
         screen: &Screen,
         focused: bool,
+        spans: &[(usize, usize, usize, usize)],
+        ghost: Option<String>,
     ) {
         let rect = grid;
         let painter = ui.painter();
@@ -6639,6 +6876,38 @@ impl TermApp {
             );
         }
 
+        // Regex hints: a box per match plus the label that activates it from the keyboard.
+        let accent = accent_color();
+        for (index, &(_, row, start, end)) in spans.iter().enumerate() {
+            let min = Pos2::new(
+                grid.min.x + start as f32 * cell_w,
+                grid.min.y + row as f32 * cell_h,
+            );
+            let rect = Rect::from_min_size(
+                min,
+                Vec2::new((end + 1 - start) as f32 * cell_w, cell_h),
+            );
+            painter.rect_stroke(rect, 2.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+            // Labels only in the pane that owns the keyboard: its spans are the ones the keys run.
+            if focused && let Some(label) = hint_label(index) {
+                // The tag takes the cell before the match (usually a space), so no character of
+                // the match is hidden; a match at column 0 overlaps its own first cell instead.
+                let at = if start > 0 { start - 1 } else { start };
+                let tag = Rect::from_min_size(
+                    Pos2::new(grid.min.x + at as f32 * cell_w, min.y),
+                    Vec2::new(cell_w.max(9.0), cell_h),
+                );
+                painter.rect_filled(tag, 2.0, accent);
+                painter.text(
+                    tag.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::monospace(cell_h * 0.6),
+                    self.palette.bg,
+                );
+            }
+        }
+
         // Scrollbar: only when there is scrollback (the alt screen has none).
         if !screen.alt_screen() && screen.history_size() > 0 {
             let track = Rect::from_min_max(
@@ -6662,6 +6931,24 @@ impl TermApp {
         }
 
         let (cursor_row, cursor_col) = screen.cursor();
+        // Ghost text: dim, right after the caret, only when it fits on the line (`End` takes it).
+        if focused
+            && let Some(tail) = ghost
+            && cursor_row >= 0
+            && (cursor_row as usize) < lines
+            && cursor_col + tail.chars().count() < columns
+        {
+            painter.text(
+                Pos2::new(
+                    rect.min.x + cursor_col as f32 * cell_w,
+                    rect.min.y + cursor_row as f32 * cell_h,
+                ),
+                Align2::LEFT_TOP,
+                tail,
+                self.font.clone(),
+                blend(self.palette.bg, self.palette.fg, 0.4),
+            );
+        }
         if cursor_row >= 0
             && (cursor_row as usize) < screen.screen_lines()
             && screen.mode().contains(TermMode::SHOW_CURSOR)
@@ -6929,6 +7216,27 @@ impl TermApp {
             }
         }
 
+        // Regex hints (`data/hints.json`): Ctrl+hover shows the match, Ctrl+click opens or copies it.
+        let mut activated = opened_link;
+        if !activated
+            && self.settings.ctrl_click_link
+            && !self.hints.is_empty()
+            && ui.input(|i| i.modifiers.ctrl)
+        {
+            let mut screen = self.screen();
+            let hit = screen.hint_at(row, col, &self.hints.patterns());
+            let text = hit.map(|(rule, start, end)| (rule, screen.span_text(row, start, end)));
+            drop(screen);
+            if let Some((rule, text)) = text.filter(|(_, text)| !text.is_empty()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                response.clone().on_hover_text(text.clone());
+                if response.clicked() {
+                    self.activate_hint(rule, &text);
+                    activated = true;
+                }
+            }
+        }
+
         // Middle click = paste the X11 primary selection (when the program does not use the mouse).
         if !mode.intersects(TermMode::MOUSE_MODE)
             && self.settings.middle_paste
@@ -6984,7 +7292,7 @@ impl TermApp {
                     .selection_start(row, col, SelectionType::Semantic);
             }
             self.copy_selection();
-        } else if response.clicked() && !opened_link {
+        } else if response.clicked() && !activated {
             self.screen().selection_clear();
         }
     }
@@ -7108,6 +7416,12 @@ fn open_link(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
 }
 
+/// Hint label for match `index`: home row first, so one hand covers 36 hints.
+fn hint_label(index: usize) -> Option<char> {
+    const LABELS: &str = "asdfghjklqwertyuiopzxcvbnm1234567890";
+    LABELS.chars().nth(index)
+}
+
 /// A Shift+arrow key press (no Ctrl/Alt); the selection path consumes it before the PTY.
 fn shift_arrow(event: &egui::Event) -> Option<Key> {
     match event {
@@ -7158,6 +7472,87 @@ fn plain_key_other_than_tab(events: &[egui::Event]) -> bool {
             } if *key != Key::Tab && !modifiers.ctrl && !modifiers.alt
         )
     })
+}
+
+/// `End`/`Right` pressing alone: the keys that take the ghost text. A key that would change the
+/// line first makes last frame's ghost stale, so it is refused instead of typed over.
+fn takes_the_ghost(events: &[egui::Event]) -> bool {
+    let mut accept = false;
+    for event in events {
+        match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.command {
+                    continue;
+                }
+                match key {
+                    Key::End | Key::ArrowRight => accept = true,
+                    Key::Tab => {}
+                    _ => return false,
+                }
+            }
+            egui::Event::Text(text) if !text.is_empty() => return false,
+            _ => {}
+        }
+    }
+    accept
+}
+
+fn is_accept_key(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: Key::End | Key::ArrowRight,
+            ..
+        }
+    )
+}
+
+/// Newest line that extends `typed` (the ghost text); `lines` is newest first.
+fn ghost_text<'a>(lines: impl Iterator<Item = &'a str>, typed: &str) -> Option<String> {
+    if typed.is_empty() {
+        return None;
+    }
+    lines
+        .filter_map(|line| line.strip_prefix(typed))
+        .find(|tail| !tail.is_empty())
+        .map(str::to_owned)
+}
+
+/// Follow one batch of input for the shell: visible bytes extend the line and `Enter` hands it
+/// back as submitted. Anything that moves the caret (`ESC[…]`, Ctrl+A, a Tab the shell answers)
+/// leaves the line unknown, because we cannot tell where the caret went.
+fn follow_line(typed: &mut String, known: &mut bool, input: &[u8]) -> Option<String> {
+    let mut submitted = None;
+    for byte in input {
+        if !*known {
+            // Blind until Enter: a line we lost track of cannot be named, so its keys are ignored.
+            if *byte == b'\r' {
+                *known = true;
+                submitted = Some(String::new());
+            }
+            continue;
+        }
+        match *byte {
+            b'\r' => {
+                submitted = Some(std::mem::take(typed));
+            }
+            0x7f | 0x08 => {
+                typed.pop();
+            }
+            0x03 | 0x15 => typed.clear(),
+            b if b.is_ascii_graphic() || b == b' ' => typed.push(b as char),
+            _ => {
+                typed.clear();
+                *known = false;
+            }
+        }
+    }
+    submitted
 }
 
 fn is_word_char(byte: u8) -> bool {
@@ -7984,6 +8379,62 @@ mod settings_tests {
         assert_eq!(word_before_cursor("cd ", 3), (3, String::new()));
         // A space is not part of a name, so the token stops at the last one.
         assert_eq!(word_before_cursor("ls a b", 6), (5, "b".to_owned()));
+    }
+
+    #[test]
+    fn ghost_text_is_the_newest_line_that_extends_the_prefix() {
+        let lines = ["cargo test --doc", "cargo test --lib", "git status"];
+        assert_eq!(
+            ghost_text(lines.iter().copied(), "cargo "),
+            Some("test --doc".to_owned())
+        );
+        // Nothing left to add when the line already matches exactly, and no ghost on an empty line.
+        assert_eq!(ghost_text(lines.iter().copied(), "cargo test --doc"), None);
+        assert_eq!(ghost_text(lines.iter().copied(), ""), None);
+        assert_eq!(ghost_text(lines.iter().copied(), "ls"), None);
+    }
+
+    #[test]
+    fn follow_line_learns_the_line_and_hands_it_back_on_enter() {
+        let (mut typed, mut known) = (String::new(), true);
+        follow_line(&mut typed, &mut known, b"ls -l");
+        follow_line(&mut typed, &mut known, &[0x7f]);
+        assert_eq!(typed, "ls -");
+        assert_eq!(
+            follow_line(&mut typed, &mut known, b"\r"),
+            Some("ls -".to_owned())
+        );
+        assert!(typed.is_empty() && known);
+    }
+
+    #[test]
+    fn a_key_we_cannot_follow_blinds_the_ghost_until_enter() {
+        let (mut typed, mut known) = (String::new(), true);
+        follow_line(&mut typed, &mut known, b"echo hi");
+        // Left arrow: the caret is somewhere we cannot see, so the line is no longer known.
+        follow_line(&mut typed, &mut known, b"\x1b[D");
+        assert!(typed.is_empty() && !known);
+        follow_line(&mut typed, &mut known, b"\r");
+        assert!(known, "Enter starts the next line from scratch");
+    }
+
+    #[test]
+    fn only_end_or_right_alone_takes_the_ghost() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(takes_the_ghost(&[key(Key::End)]));
+        assert!(takes_the_ghost(&[key(Key::ArrowRight)]));
+        assert!(!takes_the_ghost(&[
+            key(Key::End),
+            egui::Event::Text("x".to_owned())
+        ]));
+        assert!(!takes_the_ghost(&[key(Key::ArrowLeft)]));
+        assert!(!takes_the_ghost(&[]));
     }
 
     #[test]

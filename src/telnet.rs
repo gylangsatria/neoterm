@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 
-use crate::session::Session;
+use crate::session::{Session, feed};
 use crate::term::Screen;
 
 const IAC: u8 = 255;
@@ -174,7 +174,7 @@ impl TelnetSession {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let (data, reply) = codec.feed(&buffer[..n], &term, (columns, rows));
-                        let engine = crate::session::feed(&sink, &data);
+                        let engine = feed(&sink, &data);
                         if !reply.is_empty() || !engine.is_empty() {
                             let mut writer = reply_to.lock().unwrap();
                             let _ = writer.write_all(&reply);

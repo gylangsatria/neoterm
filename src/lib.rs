@@ -2,6 +2,7 @@
 
 pub mod data;
 pub mod git;
+pub mod hints;
 pub mod lang;
 pub mod menu;
 pub mod panes;

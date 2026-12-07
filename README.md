@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.3 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.4 (pre-1.0: usable, but not production-stable yet).
 
 ## Screenshots
 
@@ -24,9 +24,11 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Terminal engine (`alacritty_terminal`) | grid, reflow, scrollback, alt-screen, wide chars, 256 colors |
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
 | SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
-| Renderer (`egui`/`eframe`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig |
-| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Shift`+arrow extends a text selection (xterm-style; `Ctrl+Shift+C` copies it), `Tab` completes local folder names (a unique match gets a trailing `/`, multiple matches fill the shared prefix and pop a list) |
-| Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links |
+| Renderer (`egui`/`eframe`, OpenGL via `glow`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig; glyph runs become egui galleys, atlased and drawn by the GPU. Frames are event-driven: the PTY/SSH/telnet reader threads wake the window (`Screen::set_wake`) instead of a fixed 60 fps poll, so heavy output paints straight away and an idle window stops rendering; Help → About shows the live `OpenGL <version> · <driver>` string |
+| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Shift`+arrow extends a text selection (xterm-style; `Ctrl+Shift+C` copies it), `Tab` completes local folder names (a unique match gets a trailing `/`, multiple matches fill the shared prefix and pop a list), `Ctrl+Shift+H` labels regex hints |
+| Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links and runs regex hints |
+| Regex hints | `data/hints.json` regex rules (`url`/`path` → `xdg-open`, `ipv4`/`email` → clipboard; `<NEOTERM_HOME>/hints.json` overrides the bundled set) mark any visible text. `Ctrl+Shift+H` labels up to 36 matches (`a`…`0`) and the label key runs the action, `Esc` leaves, any other key still reaches the shell; `Ctrl+hover` shows the match and `Ctrl+click` runs it (gated by `terminal.hotSpot`). Matching uses alacritty's linear-time `RegexSearch`, so a hostile pattern cannot backtrack-blow-up, and a broken rule is a startup error, not a silent miss |
+| Autosuggestion | fish-style ghost text after the caret: the newest command from this run or `~/.bash_history` (`~/.zsh_history` when `SHELL` ends in `zsh`) that extends what is typed so far. `End`/`Right` takes it, and a key that moves the caret somewhere the app cannot see hides it until the next `Enter`. Only echoed lines are remembered, so a password prompt (echo off) never enters the history |
 | Scrollback & search | draggable scrollbar driven by `display_offset`, `Ctrl+Shift+F` regex search with wrap-around |
 | Sessions & secrets | JSON profiles under `$NEOTERM_HOME/profiles/<name>/` (default `~/.neoterm`), `--profile`, master password = PBKDF2-HMAC-SHA256 + AES-256-CBC, lock screen (`--window --lock`) |
 | Script engine | QuickJS (`rquickjs`) + all 17 root objects from `out/script_api.json`; 480 dossier actions + keymaps (regex `keys`) run unmodified (`--script`) |
@@ -51,11 +53,11 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 167 tests, no framework
+cargo test                          # 177 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 0.4.3
+./target/release/neoterm --version                      # 0.4.4
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first
@@ -133,7 +135,7 @@ throw. Keymap `keys` are matched with QuickJS `RegExp` (no extra regex crate).
 without a host screenshot tool. `NEOTERM_SESSION_FORM`, `NEOTERM_PASSWORDS_DIALOG`,
 `NEOTERM_PASSWORD_FORM` and `NEOTERM_PROFILES_DIALOG` open those dialogs (and the
 password entry form) at startup for the same purpose; `NEOTERM_ABOUT=1` opens
-Help → About.
+Help → About and `NEOTERM_HINTS=1` starts in hint mode.
 
 Window zoom is View → Zoom (Zoom In / Zoom Out / Reset Zoom), `Ctrl`+`+` /
 `Ctrl`+`-` / `Ctrl`+`0`, or `Ctrl`+wheel over the grid; the factor is saved as
@@ -163,12 +165,35 @@ saved as `application.language`; without that key the process locale decides
 and `NEOTERM_LANG=id` override it for one run only. Adding a language means one
 column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 
+## Regex hints
+
+`data/hints.json` is a JSON5 array of `{name, pattern, action}`; `action` is
+`open` (`xdg-open`, for URLs and paths) or `copy` (clipboard). Drop a
+`hints.json` in `$NEOTERM_HOME` to replace the bundled url/path/ipv4/email set:
+
+```json
+[
+  { "name": "url", "pattern": "https?://[^\\s\"'<>]+", "action": "open" },
+  { "name": "jira", "pattern": "PROJ-\\d+", "action": "copy" }
+]
+```
+
+`Ctrl+Shift+H` boxes every match on screen and tags it with a label (`a`…`z`,
+then `0`…`9`); pressing a label opens/copies that match and `Esc` leaves, while
+any other key still reaches the shell. Without hint mode, `Ctrl+hover` shows the
+match under the pointer and `Ctrl+click` runs it — the same gesture that opens
+OSC 8 links, gated by `terminal.hotSpot`. Patterns go through alacritty's
+`RegexSearch` (regex-automata, linear time), so a catastrophic-backtracking
+pattern cannot stall the UI, and a rule that does not compile is reported at
+startup instead of silently matching nothing.
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `src/data.rs` | JSONC loader + action/option/script-api registry (bundled via `include_str!`) |
 | `src/git.rs` | Git branch for a pane header: reads `.git/HEAD` (no `git` subprocess) |
+| `src/hints.rs` | regex hint rules (`data/hints.json` + `<root>/hints.json`), validated with `RegexSearch` |
 | `src/lang.rs` | UI languages (`Lang`) + the `EN_ID` string table behind `t`/`pairs` |
 | `src/term.rs` | `Screen` wrapper: feed, resize, scroll, mode, selection, cursor |
 | `src/pty.rs` | local PTY session + reader thread |
@@ -179,6 +204,7 @@ column in `EN_ID` (`src/lang.rs`) plus a variant in `Lang`.
 | `src/statusbar.rs` | script statusbar: config items → JS `init` → `Button` |
 | `src/session/store.rs` | profiles, saved sessions (JSON), PBKDF2 + AES-256-CBC secrets |
 | `data/keymaps.json` | NeoTerm's own keymap data (no WindTerm assets) |
+| `data/hints.json` | NeoTerm's own regex hint rules (url, path, ipv4, email) |
 | `data/statusbar.json` | NeoTerm's own statusbar config (JS `init` per button) |
 | `src/ui.rs` | egui renderer, tabs, keyboard encoder, mouse/clipboard, lock screen |
 | `rework/` | WindTerm dossier + `ROADMAP.md` + `out/*.json` data |
@@ -195,8 +221,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.4.3_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.4.3_x86_64.AppImage && ./dist/neoterm_0.4.3_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.4.4_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.4.4_x86_64.AppImage && ./dist/neoterm_0.4.4_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

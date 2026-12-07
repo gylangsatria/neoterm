@@ -115,6 +115,9 @@ impl EventListener for Events {
     }
 }
 
+/// Repaint hook the GUI installs on a grid; the transport reader threads call it after new bytes.
+pub type Wake = Arc<dyn Fn() + Send + Sync + 'static>;
+
 /// Grid + mode + cursor. One `Screen` is one terminal session.
 pub struct Screen {
     term: Term<Events>,
@@ -125,6 +128,9 @@ pub struct Screen {
     /// Last regex + last match so `find` can continue to the next hit.
     search: Option<(String, RegexSearch)>,
     search_at: Option<Point>,
+    /// Compiled regex hints, keyed by the joined patterns (building a DFA is not per-frame work).
+    hint_regexes: Option<(String, Vec<Option<RegexSearch>>)>,
+    wake: Option<Wake>,
 }
 
 impl Screen {
@@ -145,7 +151,24 @@ impl Screen {
             screen_lines,
             search: None,
             search_at: None,
+            hint_regexes: None,
+            wake: None,
         }
+    }
+
+    /// Install the GUI's repaint hook (see `session::feed`); re-arming the same one is a no-op.
+    pub fn set_wake(&mut self, wake: Wake) {
+        self.wake = Some(wake);
+    }
+
+    /// Cheap `Arc` identity check, so the app only clones the hook when a pane is new.
+    pub fn has_wake(&self, wake: &Wake) -> bool {
+        self.wake.as_ref().is_some_and(|current| Arc::ptr_eq(current, wake))
+    }
+
+    /// Clone the hook so a reader thread can call it *outside* the grid lock.
+    pub fn wake_handle(&self) -> Option<Wake> {
+        self.wake.clone()
     }
 
     /// Explicit colors for `Request::Color` (OSC 4/10/11/12); index 0..255 palette, 256 fg, 257 bg, 258 cursor.
@@ -255,6 +278,97 @@ impl Screen {
     pub fn clear_search(&mut self) {
         self.search = None;
         self.search_at = None;
+    }
+
+    /// Match every hint pattern over the viewport: `(rule, row, start col, end col)`, end inclusive.
+    ///
+    /// A match that runs over a line break is skipped (a URL or path is one line); scanning stops
+    /// after one cell per column, so even a pattern that matches empty text cannot spin.
+    pub fn hint_spans(&mut self, patterns: &[&str]) -> Vec<(usize, usize, usize, usize)> {
+        let key = patterns.join("\u{1f}");
+        if self.hint_regexes.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            let regexes = patterns
+                .iter()
+                .map(|pattern| RegexSearch::new(pattern).ok())
+                .collect();
+            self.hint_regexes = Some((key, regexes));
+        }
+        let lines = self.screen_lines;
+        let columns = self.columns;
+        let offset = self.display_offset() as i32;
+        let Some((_, regexes)) = self.hint_regexes.as_mut() else {
+            return Vec::new();
+        };
+
+        let row_of = |line: Line| {
+            let row = line.0 + offset;
+            (0..lines as i32).contains(&row).then_some(row as usize)
+        };
+        let top = Line(-offset);
+        let mut spans = Vec::new();
+        for (rule, regex) in regexes.iter_mut().enumerate() {
+            let Some(regex) = regex else {
+                continue;
+            };
+            let mut origin = Point::new(top, Column(0));
+            for _ in 0..(columns * lines) {
+                let Some(found) =
+                    self.term.search_next(regex, origin, Direction::Right, Side::Right, Some(lines))
+                else {
+                    break;
+                };
+                let (start, end) = (*found.start(), *found.end());
+                // `search_next` falls back to the first match on the line, so a match that ends
+                // before the origin means nothing is left; without this the loop never advances.
+                let progressed = end.line.0 > origin.line.0
+                    || (end.line.0 == origin.line.0 && end.column.0 >= origin.column.0);
+                if !progressed {
+                    break;
+                }
+                let after_origin = start.line.0 > origin.line.0
+                    || (start.line.0 == origin.line.0 && start.column.0 >= origin.column.0);
+                if after_origin
+                    && start.line == end.line
+                    && end.column.0 < columns
+                    && let Some(row) = row_of(start.line)
+                {
+                    spans.push((rule, row, start.column.0, end.column.0));
+                }
+                // `end` is inclusive; step past it, dropping off the viewport ends the rule.
+                let next = if end.column.0 + 1 < columns {
+                    Point::new(end.line, Column(end.column.0 + 1))
+                } else {
+                    Point::new(Line(end.line.0 + 1), Column(0))
+                };
+                if row_of(next.line).is_none() {
+                    break;
+                }
+                origin = next;
+            }
+        }
+        spans
+    }
+
+    /// First hint under a viewport cell: `(rule, start col, end col)`.
+    pub fn hint_at(
+        &mut self,
+        row: usize,
+        col: usize,
+        patterns: &[&str],
+    ) -> Option<(usize, usize, usize)> {
+        self.hint_spans(patterns)
+            .into_iter()
+            .find(|&(_, at, start, end)| at == row && (start..=end).contains(&col))
+            .map(|(rule, _, start, end)| (rule, start, end))
+    }
+
+    /// Cells of one row from `start` to `end` (inclusive) as text, e.g. the text behind a hint.
+    pub fn span_text(&self, row: usize, start: usize, end: usize) -> String {
+        let grid = self.term.grid();
+        let line = self.line(row);
+        (start..=end.min(self.columns - 1))
+            .map(|col| grid[line][Column(col)].c)
+            .collect()
     }
 
     /// One cell after/before `point`, wrapping into the neighbouring line.
@@ -670,6 +784,32 @@ mod tests {
         let found = s.find("L0", true).unwrap();
         assert_eq!(found, Some((0, 0, 0, 1)));
         assert!(s.display_offset() > 0, "viewport harus ikut bergeser");
+    }
+
+    #[test]
+    fn hints_mark_urls_and_paths() {
+        let mut s = Screen::new(40, 3, 100);
+        s.feed(b"see https://example.com/x and /tmp/a.txt\r\nblank line");
+        let spans = s.hint_spans(&["https?://[^\\s\"'<>]+", "/[A-Za-z0-9._/-]+"]);
+        let texts: Vec<String> = spans
+            .iter()
+            .map(|&(_, row, start, end)| s.span_text(row, start, end))
+            .collect();
+        assert_eq!(texts[0], "https://example.com/x");
+        assert!(texts.contains(&"/tmp/a.txt".to_owned()), "{texts:?}");
+        // Rule index travels with the span, so the click knows whether to open or copy.
+        assert_eq!(spans[0].0, 0);
+        let at = s.hint_at(0, 6, &["https?://[^\\s\"'<>]+"]).unwrap();
+        assert_eq!(s.span_text(0, at.1, at.2), "https://example.com/x");
+        // A cell outside any match finds nothing instead of the nearest hint.
+        assert!(s.hint_at(1, 0, &["https?://[^\\s\"'<>]+"]).is_none());
+    }
+
+    #[test]
+    fn an_empty_hint_pattern_cannot_spin() {
+        let mut s = Screen::new(6, 2, 10);
+        s.feed(b"abc");
+        assert!(s.hint_spans(&[""]).len() <= 6 * 2);
     }
 
     #[test]

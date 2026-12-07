@@ -39,7 +39,39 @@ pub trait Session: Send {
 
 /// Feed bytes into the grid and return the engine's reply for the peer.
 pub fn feed(screen: &Mutex<Screen>, bytes: &[u8]) -> Vec<u8> {
-    let mut screen = screen.lock().unwrap();
-    screen.feed(bytes);
-    screen.events().take_replies()
+    let (replies, wake) = {
+        let mut screen = screen.lock().unwrap();
+        screen.feed(bytes);
+        (screen.events().take_replies(), screen.wake_handle())
+    };
+    // Outside the lock: asking egui for a frame must never wait on the grid.
+    if let Some(wake) = wake {
+        wake();
+    }
+    replies
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::Wake;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn feed_wakes_the_ui_once_per_read() {
+        let screen = Mutex::new(Screen::new(5, 3, 10));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let wake: Wake = Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        {
+            let mut guard = screen.lock().unwrap();
+            assert!(!guard.has_wake(&wake), "belum dipasang");
+            guard.set_wake(Arc::clone(&wake));
+            assert!(guard.has_wake(&wake));
+        }
+        feed(&screen, b"x");
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+    }
 }

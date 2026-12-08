@@ -6272,6 +6272,8 @@ impl eframe::App for TermApp {
         }
 
         if !input.is_empty() {
+            // Typing is aimed at the prompt: leave the scrollback so the echo lands on screen.
+            self.screen().set_display_offset(0);
             // Follow the line before the bytes leave, so the echo check sees the grid the shell left.
             self.track_line(&input, mode);
             let _ = self.session().write(&input);
@@ -7167,13 +7169,18 @@ impl TermApp {
         }
 
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        // Wheel only counts over this pane: the sidebar's ScrollArea would otherwise drag
+        // the terminal's scrollback along with it.
+        let over_pane = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|pos| area.contains(pos));
         // Ctrl+wheel zooms; plain wheel still scrolls the grid.
         let ctrl = ui.input(|i| i.modifiers.ctrl);
         if ctrl && scroll != 0.0 {
             if let Some(next) = zoom_from_scroll(scroll, self.zoom) {
                 self.set_zoom(ui.ctx(), next);
             }
-        } else if scroll != 0.0 {
+        } else if scroll != 0.0 && over_pane {
             // `window.mouseWheelScrollLines`: wheel notches per cell (`cell_h` stays the divisor).
             let lines = (scroll / cell_h * self.settings.wheel_lines).round() as i32;
             let lines = if lines == 0 {

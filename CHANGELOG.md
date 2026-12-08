@@ -5,6 +5,20 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.6] — 2026-12-08
+
+### Fixed
+
+- **Scrolling the sidebar scrolled the terminal too** — the wheel was read from
+  the window-wide `raw_scroll_delta`, so the session list, the Explorer and the
+  SFTP pane moved the terminal's scrollback along with their own list. The wheel
+  now only counts while the pointer is over the pane, which also stops a split
+  that is not focused from scrolling the focused one.
+- **Typing while scrolled back left the echo off screen** — a keystroke reached
+  the shell but the viewport kept its old offset, so the prompt answered where
+  nothing could be seen. Any input sent to the session now returns the viewport
+  to the bottom first; output alone still leaves the scrollback where it is.
+
 ## [0.4.5] — 2026-12-08
 
 ### Fixed

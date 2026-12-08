@@ -1078,6 +1078,18 @@ struct Tab {
     remote_folder: String,
     /// Transfer queue + the worker thread reading it (`None` without an SFTP client).
     queue: Option<Arc<crate::sftp::Queue>>,
+    /// Per pane: cwd the branch was resolved for, that branch, and when it was read.
+    git: BTreeMap<usize, (String, Option<String>, Instant)>,
+}
+
+/// How long a resolved branch stays cached. `git switch` lands within half a second, and the
+/// render thread no longer walks the cwd's parents on every frame — that walk is `stat` per
+/// path component, so a disk that spun down (or a hung mount) froze the whole window.
+const BRANCH_TTL: Duration = Duration::from_millis(500);
+
+/// The cache entry still describes `cwd` and is younger than [`BRANCH_TTL`].
+fn branch_cache_valid(cached: Option<&(String, Option<String>, Instant)>, cwd: &str) -> bool {
+    cached.is_some_and(|(cached_cwd, _, at)| cached_cwd == cwd && at.elapsed() < BRANCH_TTL)
 }
 
 impl Tab {
@@ -1110,6 +1122,7 @@ impl Tab {
             remote_loaded: false,
             remote_folder: ".".to_owned(),
             queue,
+            git: BTreeMap::new(),
         }
     }
 
@@ -1136,8 +1149,9 @@ impl Tab {
         self.view_mut(id).expect("pane aktif tanpa view")
     }
 
-    /// Pane's cwd and its git branch; the branch is re-read each frame so a switch shows at once.
-    fn cwd_and_branch(&self, id: usize) -> (String, Option<String>) {
+    /// Pane's cwd and its git branch; the branch is re-read at most every [`BRANCH_TTL`] so a
+    /// `git switch` shows up quickly without touching the filesystem on every frame.
+    fn cwd_and_branch(&mut self, id: usize) -> (String, Option<String>) {
         // OSC 7 when the shell sends one, else the PTY's `/proc` cwd (bash sends nothing).
         let cwd = self.view(id).map_or(String::new(), |view| {
             let osc = view.screen.lock().unwrap().events().cwd();
@@ -1147,7 +1161,13 @@ impl Tab {
                 osc
             }
         });
+        let cached = self.git.get(&id);
+        if branch_cache_valid(cached, &cwd) {
+            let branch = cached.and_then(|(_, branch, _)| branch.clone());
+            return (cwd, branch);
+        }
         let branch = crate::git::branch(&cwd);
+        self.git.insert(id, (cwd.clone(), branch.clone(), Instant::now()));
         (cwd, branch)
     }
 }
@@ -2833,8 +2853,9 @@ impl TermApp {
         // Resolve every tab's branch up front: the closure below only gets `&self.tabs`.
         let branches: Vec<Option<String>> = (0..self.tabs.len())
             .map(|index| {
-                let pane = self.tabs[index].active_pane;
-                self.tabs[index].cwd_and_branch(pane).1
+                let tab = &mut self.tabs[index];
+                let pane = tab.active_pane;
+                tab.cwd_and_branch(pane).1
             })
             .collect();
 
@@ -5987,6 +6008,11 @@ impl TermApp {
 
 impl eframe::App for TermApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The last tab closed (`close_tab` sent `ViewportCommand::Close`): nothing to draw
+        // while that lands, and the grid accessors below would index an empty tab list.
+        if self.tabs.is_empty() {
+            return;
+        }
         // Frames come from input plus the reader threads (`arm_wake`), not a fixed 60 fps poll.
         self.arm_wake(ctx);
         if self.renderer.is_none()
@@ -6001,8 +6027,11 @@ impl eframe::App for TermApp {
                 )
             });
         }
+        // A shell that exited closes its own tab; the window only goes with the last one.
         if self.session().poll_exit() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close_tab(self.active, ctx);
+            // `close_tab` already asked the viewport to close; keep this frame off the grid.
+            return;
         }
 
         self.snapshot(ctx);
@@ -6136,6 +6165,10 @@ impl eframe::App for TermApp {
 
         self.menu_bar(ctx);
         self.tab_bar(ctx);
+        // The tab bar can close the last tab (its ✕ or the context menu); lay nothing out then.
+        if self.tabs.is_empty() {
+            return;
+        }
         self.side_bar(ctx);
         self.suggestions(ctx);
         // The dialog is drawn here, not inside `side_bar`: the toolbar `+` must work with the sidebar hidden.
@@ -7814,6 +7847,21 @@ mod tests {
         assert_eq!(wrap_tab(2, 1, 3), 0);
         assert_eq!(wrap_tab(0, -1, 3), 2);
         assert_eq!(wrap_tab(0, 1, 1), 0);
+    }
+
+    /// The branch cache keeps the frame path off the filesystem but still catches a `git switch`.
+    #[test]
+    fn branch_cache_expires_and_drops_a_stale_cwd() {
+        let now = Instant::now();
+        let fresh = ("/repo".to_owned(), Some("nightly".to_owned()), now);
+        assert!(branch_cache_valid(Some(&fresh), "/repo"));
+        // Another directory invalidates it at once.
+        assert!(!branch_cache_valid(Some(&fresh), "/tmp"));
+        // Older than the TTL: read `.git/HEAD` again, so the switch shows up by itself.
+        let stale_at = now.checked_sub(BRANCH_TTL).unwrap();
+        let old = ("/repo".to_owned(), Some("nightly".to_owned()), stale_at);
+        assert!(!branch_cache_valid(Some(&old), "/repo"));
+        assert!(!branch_cache_valid(None, "/repo"));
     }
 
     /// Explorer rename dialog needs the file's folder; a bare name stays in `.`.

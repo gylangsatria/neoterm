@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.5" date="2026-12-08">
+      <description>
+        <p>Stability release: the git branch is cached again so a slow or spun-down disk can no longer freeze the window ("Not Responding"), closing the last tab no longer crashes the process, one shell exiting only closes its own tab, and a crash now leaves a line in $NEOTERM_HOME/neoterm.log.</p>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-07">
       <description>
         <p>Event-driven frames from the reader threads, regex hints (Ctrl+Shift+H) from data/hints.json, fish-style autosuggestion after the caret, and the live OpenGL version in Help → About.</p>

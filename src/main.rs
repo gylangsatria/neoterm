@@ -15,11 +15,13 @@ use neoterm::term;
 use neoterm::theme;
 use neoterm::ui;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 fn main() -> ExitCode {
+    note_crashes();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => code,
@@ -28,6 +30,28 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A panic used to leave nothing behind: launched from the menu there is no stderr to read.
+fn note_crashes() {
+    let path = neoterm::session::store::data_root().join("neoterm.log");
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("neoterm: {info}");
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        else {
+            return;
+        };
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let _ = writeln!(log, "{secs} {info}");
+    }));
 }
 
 fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {

@@ -5,6 +5,30 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.5] — 2026-12-08
+
+### Fixed
+
+- **Window went "Not Responding" while the cwd sat on a slow disk** — the pane
+  resolved its git branch on every frame (a `canonicalize` plus one `stat` per
+  path component, for every tab and every pane), so a disk that spun down or a
+  hung mount stalled the render thread and the window stopped answering the
+  window manager until it offered to force-quit. The branch is cached per pane
+  again and re-read at most every 500 ms — a `git switch` still shows up on its
+  own, without paying a filesystem round trip per frame.
+- **Closing one shell closed every tab** — `update` sent `ViewportCommand::Close`
+  as soon as the active pane's shell exited, so a shell that died on its own (or
+  a plain `exit`) dropped the other tabs with it. It now closes that tab; the
+  window only goes when the last tab does.
+- **The last tab closing crashed the process** — the ✕ on the last tab, and a
+  shell that exited on its own, emptied the tab list while later code (and the
+  next frame) still indexed it, so the app died on an out-of-bounds panic with
+  nothing on screen. `update` now stops as soon as no tab is left.
+- **A crash left no trace** — panics only reached stderr, which is discarded when
+  the window is launched from the menu, so a sudden exit could not be diagnosed
+  afterwards. `$NEOTERM_HOME/neoterm.log` now keeps the panic message and the
+  source location, one line per crash.
+
 ## [0.4.4] — 2026-12-07
 
 ### Added

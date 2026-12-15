@@ -8245,6 +8245,8 @@ fn install_fonts(ctx: &egui::Context, family: &str) {
     let extra = [
         ("user-mono", mono_font_path(family), true),
         ("system-cjk", cjk_font_path(), false),
+        // Braille spinners/bars (docker compose, npm) need a font that has U+2800-28FF.
+        ("system-symbols", symbols_font_path(), false),
     ];
     let mut changed = false;
     for (name, path, primary) in extra {
@@ -8288,6 +8290,26 @@ fn mono_font_path(name: &str) -> Option<String> {
     (spacing.trim() == "100" && !path.is_empty()).then(|| path.to_owned())
 }
 
+/// Braille block (U+2800-28FF): progress bars and spinners draw with it, and most
+/// mono fonts ship none. Monospace first so the bar cells keep the grid.
+fn symbols_font_path() -> Option<String> {
+    let output = std::process::Command::new("fc-list")
+        .args(["-f", "%{file}\t%{spacing}\n", ":charset=2800-28ff"])
+        .output()
+        .ok()?;
+    let listed = String::from_utf8(output.stdout).ok()?;
+    let fonts: Vec<(&str, &str)> = listed
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(path, _)| !path.is_empty())
+        .collect();
+    fonts
+        .iter()
+        .find(|(_, spacing)| spacing.trim() == "100")
+        .or_else(|| fonts.first())
+        .map(|(path, _)| (*path).to_owned())
+}
+
 /// `fc-match` can lack CJK glyphs, so use `fc-list :lang=zh` (coverage-filtered).
 fn cjk_font_path() -> Option<String> {
     let output = std::process::Command::new("fc-list")
@@ -8324,6 +8346,29 @@ mod desktop_tests {
         );
         // An unmatched name is not a color.
         assert!(elementary_accent("default").is_none());
+    }
+
+    #[test]
+    fn braille_progress_bars_get_a_font() {
+        // Fontconfig is the source; a box without any braille font is out of scope here.
+        if symbols_font_path().is_none() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        install_fonts(&ctx, "");
+        // compose v5 draws its pull bar and spinner with these exact cells.
+        let wanted = "⠀⡀⣀⣄⣤⣦⣶⣷⣿⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✔";
+        let mut missing = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.fonts_mut(|fonts| {
+                for c in wanted.chars() {
+                    if !fonts.has_glyph(&FontId::monospace(14.0), c) {
+                        missing.push(c);
+                    }
+                }
+            });
+        });
+        assert!(missing.is_empty(), "bar tofu: {missing:?}");
     }
 }
 

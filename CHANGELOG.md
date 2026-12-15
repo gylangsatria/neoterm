@@ -5,6 +5,17 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.7] — 2026-12-14
+
+### Fixed
+
+- **Progress bars and spinners showed as tofu boxes** — `docker compose pull`
+  draws its bar and spinner with the braille block (`U+2800–U+28FF`), which
+  neither the configured monospace font nor the bundled fallbacks carry, so
+  every cell came out as the replacement square. The font stack now appends a
+  system font that covers braille (monospace from fontconfig first, e.g.
+  FreeMono or DejaVu Sans), so the bar fills its cells again.
+
 ## [0.4.6] — 2026-12-08
 
 ### Fixed

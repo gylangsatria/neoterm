@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.7" date="2026-12-14">
+      <description>
+        <p>Braille-based progress bars and spinners (docker compose pull, npm, and the like) render as bars instead of tofu boxes: a fontconfig font with the braille block is added as a fallback.</p>
+      </description>
+    </release>
     <release version="0.4.6" date="2026-12-08">
       <description>
         <p>Scrolling the sidebar no longer drags the terminal's scrollback with it, and typing while scrolled back returns the viewport to the prompt.</p>

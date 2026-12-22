@@ -5288,6 +5288,7 @@ pub struct Settings {
     middle_paste: bool,
     ctrl_click_link: bool,
     paste_dialog: bool,
+    ctrl_enter_newline: bool,
     sidebar: bool,
     relock_idle: f32,
     shell_program: String,
@@ -5310,6 +5311,7 @@ pub enum Toggle {
     MiddlePaste,
     CtrlClickLink,
     PasteDialog,
+    CtrlEnterNewline,
     Sidebar,
 }
 
@@ -5323,6 +5325,7 @@ const DEFAULT_BINDINGS: &[(Toggle, &str)] = &[
     (Toggle::MiddlePaste, "Ctrl+Shift+J"),
     (Toggle::CtrlClickLink, "Ctrl+Shift+K"),
     (Toggle::PasteDialog, "Ctrl+Shift+L"),
+    (Toggle::CtrlEnterNewline, "Ctrl+Shift+N"),
     (Toggle::Sidebar, DEFAULT_SIDEBAR_BINDING),
 ];
 
@@ -5376,13 +5379,14 @@ impl Binding {
 }
 
 impl Toggle {
-    fn all() -> [Toggle; 6] {
+    fn all() -> [Toggle; 7] {
         [
             Toggle::CaretBlink,
             Toggle::CopyOnSelect,
             Toggle::MiddlePaste,
             Toggle::CtrlClickLink,
             Toggle::PasteDialog,
+            Toggle::CtrlEnterNewline,
             Toggle::Sidebar,
         ]
     }
@@ -5395,6 +5399,7 @@ impl Toggle {
             Toggle::MiddlePaste => "terminal.mouseTracking.middleClick",
             Toggle::CtrlClickLink => "terminal.hotSpot",
             Toggle::PasteDialog => "terminal.altScreen.pasteDialog",
+            Toggle::CtrlEnterNewline => "terminal.ctrlEnterNewline",
             Toggle::Sidebar => "application.showSidebar",
         }
     }
@@ -5407,6 +5412,7 @@ impl Toggle {
             Toggle::MiddlePaste => L::ToggleMiddlePaste,
             Toggle::CtrlClickLink => L::ToggleCtrlClickLink,
             Toggle::PasteDialog => L::TogglePasteDialog,
+            Toggle::CtrlEnterNewline => L::ToggleCtrlEnterNewline,
             Toggle::Sidebar => L::ToggleSidebar,
         }
     }
@@ -5484,6 +5490,7 @@ impl Settings {
             middle_paste: flag("terminal.mouseTracking.middleClick", true),
             ctrl_click_link: flag("terminal.hotSpot", true),
             paste_dialog: flag("terminal.altScreen.pasteDialog", true),
+            ctrl_enter_newline: flag("terminal.ctrlEnterNewline", true),
             sidebar: flag("application.showSidebar", true),
             relock_idle: number("application.lockScreenTimeout")
                 .map(|value| value as f32)
@@ -5527,6 +5534,7 @@ impl Settings {
             Toggle::MiddlePaste => self.middle_paste,
             Toggle::CtrlClickLink => self.ctrl_click_link,
             Toggle::PasteDialog => self.paste_dialog,
+            Toggle::CtrlEnterNewline => self.ctrl_enter_newline,
             Toggle::Sidebar => self.sidebar,
         }
     }
@@ -5538,6 +5546,7 @@ impl Settings {
             Toggle::MiddlePaste => self.middle_paste = on,
             Toggle::CtrlClickLink => self.ctrl_click_link = on,
             Toggle::PasteDialog => self.paste_dialog = on,
+            Toggle::CtrlEnterNewline => self.ctrl_enter_newline = on,
             Toggle::Sidebar => self.sidebar = on,
         }
     }
@@ -6254,7 +6263,13 @@ impl eframe::App for TermApp {
         } else if let Some(bytes) = self.complete_tab(&events, mode) {
             (bytes, false, None)
         } else {
-            encode_all(&events, mode, modifiers, ask)
+            encode_all(
+                &events,
+                mode,
+                modifiers,
+                ask,
+                self.settings.ctrl_enter_newline,
+            )
         };
         let mut input = input;
         if accepted && let Some(tail) = self.ghost.take() {
@@ -7409,18 +7424,29 @@ impl TermApp {
     }
 }
 
-/// PTY bytes for one frame of events; `ask` = the paste awaiting an alt-screen confirmation.
+/// PTY bytes for one frame of events; `ask` = the paste awaiting an alt-screen confirmation,
+/// `newline` = `terminal.ctrlEnterNewline`.
 fn encode_all(
     events: &[egui::Event],
     mode: TermMode,
     modifiers: Modifiers,
     ask: bool,
+    newline: bool,
 ) -> (Vec<u8>, bool, Option<String>) {
     let mut bytes = Vec::new();
     let mut copy = false;
     let mut confirm = None;
     for event in events {
         match event {
+            // Ctrl+Enter keeps the line open instead of running it; TUIs keep plain Enter.
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers: press,
+                ..
+            } if newline && press.ctrl && !press.alt && !mode.contains(TermMode::ALT_SCREEN) => {
+                bytes.extend_from_slice(&newline_bytes(mode));
+            }
             egui::Event::Copy if !modifiers.shift => bytes.extend_from_slice(b"\x03"),
             egui::Event::Cut if !modifiers.shift => bytes.extend_from_slice(b"\x18"),
             egui::Event::Copy | egui::Event::Cut => copy = true,
@@ -7436,6 +7462,18 @@ fn encode_all(
         }
     }
     (bytes, copy, confirm)
+}
+
+/// One newline a shell keeps in its edit buffer: a bracketed paste is not run by bash/fish/zsh,
+/// and without that mode readline/zle quoted-insert (`Ctrl+V`) takes the LF literally.
+/// ponytail: shells other than bash/fish/zsh get those two control bytes as-is; a per-shell
+/// table is the upgrade if a user hits one.
+fn newline_bytes(mode: TermMode) -> Vec<u8> {
+    if mode.contains(TermMode::BRACKETED_PASTE) {
+        paste_bytes("\n", mode)
+    } else {
+        b"\x16\n".to_vec()
+    }
 }
 
 /// Paste bytes; a program with bracketed paste gets the `ESC[200~/201~` wrapper.
@@ -8132,8 +8170,13 @@ mod tests {
 
     #[test]
     fn ctrl_c_interrupts_and_ctrl_shift_c_copies() {
-        let (bytes, copy, _) =
-            encode_all(&[egui::Event::Copy], TermMode::NONE, Modifiers::CTRL, false);
+        let (bytes, copy, _) = encode_all(
+            &[egui::Event::Copy],
+            TermMode::NONE,
+            Modifiers::CTRL,
+            false,
+            true,
+        );
         assert_eq!(bytes, b"\x03");
         assert!(!copy);
 
@@ -8142,6 +8185,7 @@ mod tests {
             TermMode::NONE,
             Modifiers::CTRL | Modifiers::SHIFT,
             false,
+            true,
         );
         assert!(bytes.is_empty());
         assert!(copy);
@@ -8154,6 +8198,7 @@ mod tests {
             TermMode::NONE,
             Modifiers::CTRL,
             false,
+            true,
         );
         assert_eq!(bytes, b"\x16");
 
@@ -8162,6 +8207,7 @@ mod tests {
             TermMode::BRACKETED_PASTE,
             Modifiers::CTRL | Modifiers::SHIFT,
             false,
+            true,
         );
         assert_eq!(bytes, b"\x1b[200~x\x1b[201~");
     }
@@ -8174,6 +8220,7 @@ mod tests {
             TermMode::NONE,
             Modifiers::CTRL | Modifiers::SHIFT,
             true,
+            true,
         );
         assert!(bytes.is_empty());
         assert_eq!(confirm.as_deref(), Some("a\nb"));
@@ -8184,9 +8231,46 @@ mod tests {
             TermMode::NONE,
             Modifiers::CTRL | Modifiers::SHIFT,
             true,
+            true,
         );
         assert_eq!(bytes, b"a");
         assert_eq!(confirm, None);
+    }
+
+    #[test]
+    fn ctrl_enter_opens_a_line_when_the_option_is_on() {
+        let enter = [key(Key::Enter, Modifiers::CTRL)];
+        // Bracketed paste keeps the newline in the shell's buffer instead of running the line.
+        let (bytes, _, _) = encode_all(
+            &enter,
+            TermMode::BRACKETED_PASTE,
+            Modifiers::CTRL,
+            false,
+            true,
+        );
+        assert_eq!(bytes, b"\x1b[200~\n\x1b[201~");
+        // No bracketed paste: readline/zle quoted-insert takes the LF literally.
+        let (bytes, _, _) = encode_all(&enter, TermMode::NONE, Modifiers::CTRL, false, true);
+        assert_eq!(bytes, b"\x16\n");
+        // Off, plain Enter, and TUI apps all keep `\r`.
+        let (bytes, _, _) = encode_all(&enter, TermMode::NONE, Modifiers::CTRL, false, false);
+        assert_eq!(bytes, b"\r");
+        let (bytes, _, _) = encode_all(
+            &[key(Key::Enter, Modifiers::NONE)],
+            TermMode::NONE,
+            Modifiers::NONE,
+            false,
+            true,
+        );
+        assert_eq!(bytes, b"\r");
+        let (bytes, _, _) = encode_all(
+            &enter,
+            TermMode::ALT_SCREEN | TermMode::BRACKETED_PASTE,
+            Modifiers::CTRL,
+            false,
+            true,
+        );
+        assert_eq!(bytes, b"\r");
     }
 
     #[test]
@@ -8394,6 +8478,7 @@ mod settings_tests {
         let mut settings = Settings::read(&profile);
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
         assert!(settings.caret_blink, "default nyala");
+        assert!(settings.ctrl_enter_newline, "Ctrl+Enter buka baris baru secara default");
         assert_eq!(settings.bindings[&Toggle::Sidebar], DEFAULT_SIDEBAR_BINDING);
 
         settings.font_size = 18.0;

@@ -87,6 +87,7 @@ pub enum L {
     ToggleMiddlePaste,
     ToggleCtrlClickLink,
     TogglePasteDialog,
+    ToggleCtrlEnterNewline,
     ToggleSidebar,
     CaptureKey,
     ShortcutHint,
@@ -272,7 +273,7 @@ pub enum L {
 
 /// `(English, Indonesian)` per `L`, in declaration order; `t` indexes this directly.
 #[rustfmt::skip]
-static EN_ID: [(&str, &str); 201] = [
+static EN_ID: [(&str, &str); 202] = [
     ("Settings", "Pengaturan"),
     ("Save", "Simpan"),
     ("Cancel", "Batal"),
@@ -293,6 +294,7 @@ static EN_ID: [(&str, &str); 201] = [
     ("Middle-click paste", "Tempel dengan klik tengah"),
     ("Ctrl+click opens links", "Ctrl+klik membuka tautan"),
     ("Ask before pasting (alt screen)", "Tanya dulu sebelum menempel (layar alt)"),
+    ("Ctrl+Enter opens a new line", "Ctrl+Enter buka baris baru"),
     ("Show sidebar", "Tampilkan sidebar"),
     ("press a key (Esc cancels)", "tekan tombol (Esc batal)"),
     ("Shortcuts need one modifier (Ctrl/Alt/Shift).", "Shortcut butuh satu modifier (Ctrl/Alt/Shift)."),

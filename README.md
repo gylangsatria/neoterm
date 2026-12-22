@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.7 (pre-1.0: usable, but not production-stable yet).
+Version 0.4.8 (pre-1.0: usable, but not production-stable yet).
 
 ## Screenshots
 
@@ -25,7 +25,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Local PTY (`portable-pty`) | spawn shell, resize, read/write bytes |
 | SSH (`russh`) | password/key/agent auth (encrypted keys via `session.keyPassphrase`), jump hosts, keepalive, host keys, `session.proxyCommand`, `ssh.agentForwarding`, `Terminal.ReconnectSession` |
 | Renderer (`egui`/`eframe`, OpenGL via `glow`) | per-run fg/bg/underline/strike/inverse, cursor, CJK via fontconfig; glyph runs become egui galleys, atlased and drawn by the GPU. Frames are event-driven: the PTY/SSH/telnet reader threads wake the window (`Screen::set_wake`) instead of a fixed 60 fps poll, so heavy output paints straight away and an idle window stops rendering; Help → About shows the live `OpenGL <version> · <driver>` string |
-| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Shift`+arrow extends a text selection (xterm-style; `Ctrl+Shift+C` copies it), `Tab` completes local folder names (a unique match gets a trailing `/`, multiple matches fill the shared prefix and pop a list), `Ctrl+Shift+H` labels regex hints |
+| Keyboard input | Ctrl/Alt, application-mode arrows, F1–F12, bracketed paste, `Shift`+arrow extends a text selection (xterm-style; `Ctrl+Shift+C` copies it), `Tab` completes local folder names (a unique match gets a trailing `/`, multiple matches fill the shared prefix and pop a list), `Ctrl+Shift+H` labels regex hints, `Ctrl+Enter` opens a new line in the shell prompt instead of running it (`terminal.ctrlEnterNewline`) |
 | Mouse | SGR/X10 reporting (click, drag, wheel), selection (drag, word, line, Shift-drag, autoscroll) auto-copied on select into primary + clipboard (`text.autoCopySelection`), right-click pastes, `Ctrl+Shift+C` / `Ctrl+Shift+V`, `Ctrl+click` opens OSC 8 links and runs regex hints |
 | Regex hints | `data/hints.json` regex rules (`url`/`path` → `xdg-open`, `ipv4`/`email` → clipboard; `<NEOTERM_HOME>/hints.json` overrides the bundled set) mark any visible text. `Ctrl+Shift+H` labels up to 36 matches (`a`…`0`) and the label key runs the action, `Esc` leaves, any other key still reaches the shell; `Ctrl+hover` shows the match and `Ctrl+click` runs it (gated by `terminal.hotSpot`). Matching uses alacritty's linear-time `RegexSearch`, so a hostile pattern cannot backtrack-blow-up, and a broken rule is a startup error, not a silent miss |
 | Autosuggestion | fish-style ghost text after the caret: the newest command from this run or `~/.bash_history` (`~/.zsh_history` when `SHELL` ends in `zsh`) that extends what is typed so far. `End`/`Right` takes it, and a key that moves the caret somewhere the app cannot see hides it until the next `Enter`. Only echoed lines are remembered, so a password prompt (echo off) never enters the history |
@@ -37,7 +37,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Tabs & panes | script-free tabs (`Ctrl+Shift+T` new / `Ctrl+Shift+W` close, `Ctrl+Tab` next / `Ctrl+Shift+Tab` previous, wrapping) with per-tab title/grid, the git branch of each pane’s cwd shown after the directory (`~/P/neoterm (nightly)`, read from `.git/HEAD`, detached HEAD = short hash; the cwd is OSC 7 or `/proc/<pid>/cwd`), a right-click menu (duplicate / rename / move left / move right / close) and drag-to-reorder; the toolbar `+` opens a new shell tab in the active window (an SSH/telnet window opens the New Session dialog instead, same as the sidebar); **split panes** (`src/panes.rs` layout tree: `Ctrl+Shift+E`/`O` split right/down, `Ctrl+Shift+X` close, drag the gutter to resize, View → Pane for zoom/kill/select/swap/rename); statusbar written in JS from `data/statusbar.json` (`--statusbar`) with a CPU/MEM sparkline on its right that follows the active tab (`src/sysmon.rs`: local `/proc` on Shell/Telnet, SSH exec sampling on SSH, host shown in the label) |
 | Sidebar (WindTerm-style) | resizable left panel (`Ctrl+Shift+B`, View → Filer): Sessions (protocol list: Shell/SSH/Telnet, New/Edit/Delete dialog), Explorer (live `cwd` listing; `＋`/file icons create a folder or file, right-click a row to rename or delete) and Remote (SFTP pane for SSH entries with “Jelajah file remote lewat SFTP”: open a folder, download a file to a folder picked in a native dialog, upload with `Choose a file…`, `＋` new folder, right-click for download/rename/delete), plus History (shell history, click to re-run); `NEOTERM_SIDEBAR=0` hides it |
 | Window zoom | whole-window scale (`Ctrl`+`+`/`Ctrl`+`-`/`Ctrl`+`0`, `Ctrl`+wheel, View → Zoom), saved as `text.zoomFactor` in the profile; `NEOTERM_ZOOM=1.5` overrides it for one run |
-| Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and six behaviour toggles with rebindable shortcuts — saved to `user.config` |
+| Settings dialog | Tools → Settings (`--settings`): font size/family, scrollback, wheel lines, idle relock, shell program + working directory, UI language and seven behaviour toggles with rebindable shortcuts — saved to `user.config` |
 | UI language | English + Bahasa Indonesia (`application.language`); picked in Tools → Settings, default from `LC_ALL`/`LC_MESSAGES`/`LANG`, `--lang id` / `NEOTERM_LANG=id` for one run, and `qsTr` in `data/statusbar.json` follows it |
 | Password manager | Per-profile saved logins (`terminal/onekeys.config`, sealed like session passwords): Tools → Password Manager or the sidebar key icon; sessions pick one with `session.oneKey` instead of an inline password |
 | Profiles | Tools → Profiles lists the profiles, switches to one in place, creates a new one (optional master password) and deletes with confirmation — no CLI needed; the last switch is remembered in `<root>/active` |
@@ -151,7 +151,7 @@ the WindTerm option names straight into `user.config`:
 | Wheel scroll lines | `window.mouseWheelScrollLines` |
 | Idle relock | `application.lockScreenTimeout` (0 = off) |
 | Shell program / cwd | `shell.target`, `process.workingDirectory` (new tabs; `~` is expanded) |
-| Behaviour toggles + shortcuts | `text.caretBlink`, `text.autoCopySelection`, `terminal.mouseTracking.middleClick`, `terminal.hotSpot`, `terminal.altScreen.pasteDialog`, `application.showSidebar` and `keymaps.<key>` |
+| Behaviour toggles + shortcuts | `text.caretBlink`, `text.autoCopySelection`, `terminal.mouseTracking.middleClick`, `terminal.hotSpot`, `terminal.altScreen.pasteDialog`, `terminal.ctrlEnterNewline`, `application.showSidebar` and `keymaps.<key>` |
 | Language | `application.language` (`en`, `id`; also accepts `id_ID.UTF-8`, `in`) |
 
 The shortcut column is rebindable: `Set` then press the combo (any of Ctrl/Alt/Shift

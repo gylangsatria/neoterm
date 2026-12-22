@@ -5,6 +5,18 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.8] — 2026-12-22
+
+### Added
+
+- **Ctrl+Enter opens a new line in the shell prompt** — it used to be sent as a
+  plain `\r`, so it ran the command instead of starting another line. The shell
+  now gets a newline it keeps in its edit buffer: a bracketed paste when the
+  shell negotiates that mode (bash, fish, zsh) and `Ctrl+V` + LF quoted-insert
+  otherwise. Full-screen apps keep `\r`. Controlled by
+  `terminal.ctrlEnterNewline` (default on) and the "Ctrl+Enter opens a new line"
+  toggle in Tools → Settings, rebindable like the other behaviour toggles.
+
 ## [0.4.7] — 2026-12-14
 
 ### Fixed

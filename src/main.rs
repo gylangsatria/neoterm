@@ -257,6 +257,7 @@ fn window(
             .map(|session| Box::new(session) as Box<dyn Session>)
             .map_err(|error| error.to_string())
     });
+    neoterm::platform::hide_console();
     ui::run(
         Box::new(session),
         lock_screen(lock),

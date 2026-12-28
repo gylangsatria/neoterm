@@ -19,6 +19,11 @@ Versioning follows [SemVer](https://semver.org/).
   local paths. Tests that need Unix semantics (`chmod`, `sh`, `nc`) are gated;
   `HOME`-based CLI tests also set `USERPROFILE`. Roadmap and known gaps:
   `docs/windows-support.md`.
+- **Windows packages** — `packaging/windows.sh` builds a portable zip
+  (`neoterm_<ver>_win64.zip`) and an NSIS setup (`neoterm_<ver>_win64_setup.exe`,
+  per-user install, Start Menu/Desktop shortcuts, uninstaller, Add/Remove
+  Programs entry). The GUI start detaches the console window; CLI modes keep
+  stdout.
 
 ## [0.4.8] — 2026-12-22
 

@@ -71,6 +71,13 @@ neoterm --replay corpus.bin --cols 80 --rows 24     # render recorded bytes
 neoterm --record --input keys --timeout 3000 -- htop # run + dump the screen
 ```
 
+Windows packages (portable zip + NSIS installer, cross-built or native):
+
+```bash
+packaging/windows.sh all        # -> dist/neoterm_<ver>_win64.zip, dist/neoterm_<ver>_win64_setup.exe
+packaging/windows.sh installer  # installer only (needs makensis / NSIS 3)
+```
+
 Sessions and secrets (M3):
 
 ```bash

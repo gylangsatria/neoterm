@@ -22,6 +22,8 @@ tree is shared, so one binary builds for both.
 | Clipboard | `arboard` win32 clipboard; X11 primary selection stays Linux-only |
 | PTY | `portable-pty` ConPTY (Windows 10 1809+) |
 | CPU/MEM sparkline | `GetSystemTimes` + `GlobalMemoryStatusEx` (`src/sysmon.rs`, `/proc` stays on Linux) |
+| Console window | GUI start detaches the console (`FreeConsole`); CLI modes keep stdout |
+| Packages | `packaging/windows.sh` → `dist/neoterm_<ver>_win64.zip` (portable: exe + `.ico` + LICENSE + README) and `dist/neoterm_<ver>_win64_setup.exe` (NSIS ≥ 3.09, 64-bit stub, per-user `%LOCALAPPDATA%\Programs\NeoTerm`, Start Menu + optional Desktop shortcut, uninstaller, Add/Remove Programs entry) |
 
 ## Next
 
@@ -37,8 +39,9 @@ tree is shared, so one binary builds for both.
    tests that need Unix semantics (`chmod`, `sh`, `nc`, `/proc`) are gated.
 5. **Toolchain doc** — MSVC Build Tools (C compiler for `rquickjs-sys` and
    `ring`), NASM for `ring` on x86_64-msvc.
-6. **Packaging** — `.ico`, MSI (`cargo-wix`) or Inno Setup; keep the console
-   subsystem so `--dump` / `--ssh` / `--sftp` print, or split `neoterm-gui.exe`.
+6. **Packaging polish** — embed the `.ico` in the exe resource (shortcuts carry
+   the icon today, Explorer shows the generic one), add a manifest (DPI/version),
+   and sign the installer so SmartScreen stays quiet.
 7. **Key defaults** — review xterm-style bindings against Windows Terminal habits
    (Ctrl+C with a selection, Ctrl+Shift+V).
 8. **Data dir convention** — decide whether `%APPDATA%\neoterm` should replace
@@ -76,6 +79,16 @@ Results on 2026-12-28 (mingw gcc 13, wine 10, `x86_64-pc-windows-gnu`):
   ConPTY (`--record` fails with os error 232 — Wine has no ConPTY). Verify both
   on a real Windows machine with `cargo build --release`, `neoterm`, and
   `neoterm --record --timeout 2000 -- cmd /c echo hi`.
+- Packaging: `packaging/windows.sh all` (mingw strip, makensis 3.10) →
+  `neoterm_0.4.8_win64.zip` (10 MB) and `neoterm_0.4.8_win64_setup.exe` (7.7 MB).
+  Under Wine 10: setup `/S` installs to `%LOCALAPPDATA%\Programs\NeoTerm` with
+  Start Menu/Desktop shortcuts and the Add/Remove Programs keys; the installed
+  `neoterm.exe --dump` prints `526 actions / 269 options`; `uninstall.exe /S`
+  removes files, shortcuts and registry. The portable exe passed a 9-case CLI
+  smoke 3× (exit 0). The installer is `Target amd64-unicode` (64-bit only, like
+  the app); a 32-bit NSIS stub cannot run on a 64-bit-only Wine prefix.
+  The exe imports only DLLs Windows ships (no libgcc/vcruntime), checked by
+  `packaging/windows.sh` via `objdump -p`.
 
 On Windows:
 

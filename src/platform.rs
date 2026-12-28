@@ -1,5 +1,5 @@
 //! Per-OS pieces: display probe, default shell, home dir, URI opener, proxy shell,
-//! shell history, desktop theme/accent/font, terminal font files.
+//! shell history, desktop theme/accent/font, terminal font files, console detach.
 
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ mod imp {
         std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
             || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
     }
+
+    pub fn hide_console() {}
 
     pub fn default_shell() -> String {
         std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
@@ -335,6 +337,17 @@ mod imp {
 
     pub fn has_display() -> bool {
         true
+    }
+
+    /// Drop the console Explorer gave us; CLI modes keep theirs.
+    pub fn hide_console() {
+        unsafe extern "system" {
+            fn FreeConsole() -> i32;
+        }
+        // SAFETY: no pointers involved; detaching leaves the GUI process without a console.
+        unsafe {
+            FreeConsole();
+        }
     }
 
     pub fn default_shell() -> String {

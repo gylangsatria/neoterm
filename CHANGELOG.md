@@ -5,6 +5,15 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Windows code signing hook** — `packaging/windows.sh` signs `neoterm.exe`,
+  the NSIS setup and the generated uninstaller when `NEOTERM_SIGN_CERT`
+  (+ `NEOTERM_SIGN_PASSWORD`) or `NEOTERM_SIGN_CMD` is set, using `signtool` or
+  `osslsigncode`. That is what Windows Smart App Control requires: unsigned
+  binaries are blocked, and a certificate from a public CA is the only way
+  through. Without a certificate the build stays unsigned and says so.
+
 ## [0.5.0] — 2026-12-28
 
 ### Added

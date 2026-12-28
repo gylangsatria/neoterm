@@ -25,6 +25,44 @@ tree is shared, so one binary builds for both.
 | Console window | GUI start detaches the console (`FreeConsole`); CLI modes keep stdout |
 | Packages | `packaging/windows.sh` → `dist/neoterm_<ver>_win64.zip` (portable: exe + `.ico` + LICENSE + README) and `dist/neoterm_<ver>_win64_setup.exe` (NSIS ≥ 3.09, 64-bit stub, per-user `%LOCALAPPDATA%\Programs\NeoTerm`, Start Menu + optional Desktop shortcut, uninstaller, Add/Remove Programs entry) |
 
+## Smart App Control
+
+Windows 11 Smart App Control in enforcement mode runs an app only when the
+Microsoft app-intelligence prediction allows it, or when it is "signed with a
+certificate issued by a certificate authority (CA) within the Trusted Root
+Program" — "unknown, unsigned code are blocked by default"
+(<https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview>).
+A self-signed or machine-local certificate does not satisfy it, and the
+default MIT build ships unsigned, so `neoterm.exe` and the setup are refused
+("This app can't run on your PC" / blocked install).
+
+`packaging/windows.sh` signs the whole chain when one of these is set:
+
+| Variable | Meaning |
+|---|---|
+| `NEOTERM_SIGN_CERT` | PFX/P12 Authenticode certificate that chains to a public CA (OV or EV) |
+| `NEOTERM_SIGN_PASSWORD` | its password |
+| `NEOTERM_SIGN_CMD` | custom signer instead, `$1` = file to sign (Azure Artifact Signing via `signtool dlib` / `jsign`, HSM keys) |
+| `NEOTERM_SIGN_TIMESTAMP` | RFC 3161 timestamp URL, default `http://timestamp.digicert.com` |
+
+Signed artifacts: `neoterm.exe` (before zipping and before NSIS packs it), the
+setup, and the generated uninstaller (`!uninstfinalize`) — an unsigned
+uninstaller gets blocked the same way when launched from Apps & Features. The
+tool is `signtool` on Windows or `osslsigncode` on Linux/macOS; with none of
+these variables set the script builds unsigned and prints
+`unsigned: Smart App Control ...`.
+
+Where a certificate comes from: an OV/EV Authenticode certificate from a public
+CA (Certum, Sectigo, DigiCert, ...), Azure Artifact Signing (formerly Trusted
+Signing) driven through `NEOTERM_SIGN_CMD`, or the Microsoft Store (Store-signed
+packages bypass Smart App Control without a local certificate). Verify a build
+with `osslsigncode verify -in dist/neoterm_<ver>_win64_setup.exe` or
+`signtool verify /pa /v ...`.
+
+On a machine with Smart App Control on, the only local workaround is turning it
+off (Settings → Windows Security → App & browser control → Smart App Control
+settings), and it cannot be turned back on without resetting Windows.
+
 ## Next
 
 1. **Working directory without OSC 7** — `src/pty.rs::cwd()` reads
@@ -41,7 +79,8 @@ tree is shared, so one binary builds for both.
    `ring`), NASM for `ring` on x86_64-msvc.
 6. **Packaging polish** — embed the `.ico` in the exe resource (shortcuts carry
    the icon today, Explorer shows the generic one), add a manifest (DPI/version),
-   and sign the installer so SmartScreen stays quiet.
+   and buy a certificate for the signing hook above so SmartScreen and Smart App
+   Control accept the builds out of the box.
 7. **Key defaults** — review xterm-style bindings against Windows Terminal habits
    (Ctrl+C with a selection, Ctrl+Shift+V).
 8. **Data dir convention** — decide whether `%APPDATA%\neoterm` should replace

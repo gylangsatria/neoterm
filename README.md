@@ -79,6 +79,11 @@ packaging/windows.sh all        # -> dist/neoterm_<ver>_win64.zip, dist/neoterm_
 packaging/windows.sh installer  # installer only (needs makensis / NSIS 3)
 ```
 
+Smart App Control refuses unsigned executables; set `NEOTERM_SIGN_CERT` +
+`NEOTERM_SIGN_PASSWORD` (public-CA Authenticode PFX) or `NEOTERM_SIGN_CMD` and
+the script signs `neoterm.exe`, the setup and its uninstaller — see
+[`docs/windows-support.md`](docs/windows-support.md#smart-app-control).
+
 Sessions and secrets (M3):
 
 ```bash

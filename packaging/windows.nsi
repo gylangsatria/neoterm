@@ -26,6 +26,11 @@ Target amd64-unicode
 Name "NeoTerm"
 Caption "NeoTerm ${VERSION}"
 OutFile "${OUTFILE}"
+
+; packaging/windows.sh passes the signer for the generated uninstaller.
+!ifdef SIGN_UNINST
+  !uninstfinalize '${SIGN_UNINST}'
+!endif
 InstallDir "$LOCALAPPDATA\Programs\NeoTerm"
 InstallDirRegKey HKCU "Software\NeoTerm" "InstallDir"
 RequestExecutionLevel user

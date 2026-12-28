@@ -7,6 +7,13 @@
 # needs `x86_64-w64-mingw32-gcc`); pass --no-build on Windows to package an
 # existing `target/<triple>/release/neoterm.exe`. Installer needs `makensis`
 # (NSIS 3). Work happens in `packaging/build/`, output in `dist/`.
+#
+# Authenticode signing (what Windows Smart App Control requires, needs a public
+# CA certificate — self-signed does not help):
+#   NEOTERM_SIGN_CERT=neoterm.pfx NEOTERM_SIGN_PASSWORD=... packaging/windows.sh all
+#   NEOTERM_SIGN_CMD='jsign --keystore ... "$1"' packaging/windows.sh all
+# Tools: signtool (Windows), osslsigncode (Linux/macOS); NEOTERM_SIGN_TIMESTAMP
+# overrides the RFC 3161 URL (default DigiCert).
 set -euo pipefail
 
 TARGET="${1:-all}"
@@ -27,6 +34,48 @@ if [ "$(printf '%s' "$VERSION" | tr -cd '.' | wc -c)" = 3 ]; then
     VERSIONQUAD="$VERSION"
 fi
 
+SIGN_TIMESTAMP="${NEOTERM_SIGN_TIMESTAMP:-http://timestamp.digicert.com}"
+
+signing_enabled() {
+    [ -n "${NEOTERM_SIGN_CMD:-}" ] || [ -n "${NEOTERM_SIGN_CERT:-}" ]
+}
+
+sign_file() {
+    local file="$1"
+    signing_enabled || return 0
+    if [ -n "${NEOTERM_SIGN_CMD:-}" ]; then
+        sh -c "$NEOTERM_SIGN_CMD" sign "$file"
+    elif command -v signtool >/dev/null 2>&1; then
+        signtool sign /fd sha256 /tr "$SIGN_TIMESTAMP" /td sha256 \
+            /f "$NEOTERM_SIGN_CERT" /p "${NEOTERM_SIGN_PASSWORD:-}" "$file"
+    elif command -v osslsigncode >/dev/null 2>&1; then
+        osslsigncode sign -pkcs12 "$NEOTERM_SIGN_CERT" -pass "${NEOTERM_SIGN_PASSWORD:-}" \
+            -n "$BIN_NAME" -h sha256 -ts "$SIGN_TIMESTAMP" -in "$file" -out "$file.signed"
+        mv "$file.signed" "$file"
+    else
+        echo "NEOTERM_SIGN_CERT butuh signtool atau osslsigncode" >&2
+        exit 1
+    fi
+    echo "  signed: $file"
+}
+
+# NSIS calls back in here for the generated uninstaller.
+if [ "$TARGET" = "sign" ]; then
+    sign_file "$2"
+    exit 0
+fi
+
+if signing_enabled; then
+    if [ -z "${NEOTERM_SIGN_CMD:-}" ] \
+        && ! command -v signtool >/dev/null 2>&1 \
+        && ! command -v osslsigncode >/dev/null 2>&1; then
+        echo "NEOTERM_SIGN_CERT butuh signtool atau osslsigncode" >&2
+        exit 1
+    fi
+else
+    echo "unsigned: Smart App Control memblokir exe tanpa tanda tangan CA publik" >&2
+fi
+
 if [ "$NO_BUILD" != "--no-build" ]; then
     cargo build --release --locked --target "$TRIPLE" --manifest-path "$ROOT/Cargo.toml"
 fi
@@ -41,6 +90,7 @@ for strip in x86_64-w64-mingw32-strip llvm-strip strip; do
     command -v "$strip" >/dev/null 2>&1 || continue
     if "$strip" --strip-all "$STAGED" 2>/dev/null; then break; fi
 done
+sign_file "$STAGED"
 
 # --- verify: no runtime DLLs beyond what Windows ships ---------------------
 check_imports() {
@@ -85,12 +135,19 @@ build_installer() {
     fi
     local size_kb
     size_kb="$((($(stat -c %s "$STAGED") + 1023) / 1024))"
+    local out="$DIST/${BIN_NAME}_${VERSION}_${ARCH_LABEL}_setup.exe"
+    local sign_args=()
+    if signing_enabled; then
+        local shim="$BUILD/sign-uninst.sh"
+        printf '#!/bin/sh\nexec bash "%s" sign "$1"\n' "$ROOT/packaging/windows.sh" > "$shim"
+        sign_args=(-DSIGN_UNINST="sh \"$shim\" \"%1\"")
+    fi
     mkdir -p "$DIST"
     makensis -V2 -NOCD \
         -DVERSION="$VERSION" -DVERSIONQUAD="$VERSIONQUAD" -DESTSIZE="$size_kb" \
-        -DOUTFILE="$DIST/${BIN_NAME}_${VERSION}_${ARCH_LABEL}_setup.exe" \
-        "$PKG/windows.nsi"
-    echo "installer: $DIST/${BIN_NAME}_${VERSION}_${ARCH_LABEL}_setup.exe"
+        -DOUTFILE="$out" "${sign_args[@]}" "$PKG/windows.nsi"
+    sign_file "$out"
+    echo "installer: $out"
 }
 
 case "$TARGET" in

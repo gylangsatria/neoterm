@@ -5,6 +5,8 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-28
+
 ### Added
 
 - **Windows support (initial)** — OS-specific pieces moved to `src/platform.rs`

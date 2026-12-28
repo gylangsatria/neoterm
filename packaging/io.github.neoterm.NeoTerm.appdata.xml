@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-28">
+      <description>
+        <p>Windows support: one binary builds and runs on Windows (PowerShell shell via ConPTY, PSReadLine history, OpenSSH agent pipe, system font and registry theme lookup, kernel32 CPU/MEM counters), plus a portable zip and a per-user NSIS installer. The GUI window no longer hangs on close.</p>
+      </description>
+    </release>
     <release version="0.4.8" date="2026-12-22">
       <description>
         <p>Ctrl+Enter opens a new line in the shell prompt instead of running it, with a toggle in Settings (terminal.ctrlEnterNewline).</p>

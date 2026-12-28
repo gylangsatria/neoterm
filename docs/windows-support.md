@@ -4,7 +4,7 @@ Linux stays the primary target. Every OS-specific piece lives in
 `src/platform.rs` (`#[cfg(windows)]` / `#[cfg(not(windows))]`); the rest of the
 tree is shared, so one binary builds for both.
 
-## Done (initial port)
+## Done (ships in 0.5.0)
 
 | Area | Windows behavior |
 |---|---|
@@ -67,7 +67,7 @@ Results on 2026-12-28 (mingw gcc 13, wine 10, `x86_64-pc-windows-gnu`):
 
 - `cargo build --target x86_64-pc-windows-gnu` — clean (same 9 pre-existing
   warnings as Linux).
-- `cargo test --target x86_64-pc-windows-gnu` executed under Wine: lib 147/147,
+- `cargo test --target x86_64-pc-windows-gnu` executed under Wine: lib 148/148,
   `menu` 5/5, `script` 3/3, `sftp` 6/6, `ssh` 14/14, `telnet` 2/2.
 - Headless CLI smoke, 10 runs, diffed against the Linux build (output + exit
   code + written profile tree): `--version`, `--dump`, `--theme [--list]`,
@@ -80,7 +80,7 @@ Results on 2026-12-28 (mingw gcc 13, wine 10, `x86_64-pc-windows-gnu`):
   on a real Windows machine with `cargo build --release`, `neoterm`, and
   `neoterm --record --timeout 2000 -- cmd /c echo hi`.
 - Packaging: `packaging/windows.sh all` (mingw strip, makensis 3.10) →
-  `neoterm_0.4.8_win64.zip` (10 MB) and `neoterm_0.4.8_win64_setup.exe` (7.7 MB).
+  `neoterm_0.5.0_win64.zip` (9.8 MB) and `neoterm_0.5.0_win64_setup.exe` (7.4 MB).
   Under Wine 10: setup `/S` installs to `%LOCALAPPDATA%\Programs\NeoTerm` with
   Start Menu/Desktop shortcuts and the Add/Remove Programs keys; the installed
   `neoterm.exe --dump` prints `526 actions / 269 options`; `uninstall.exe /S`

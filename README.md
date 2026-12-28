@@ -5,7 +5,7 @@ not a copy of any asset. Behavioral specifications come from the clean-room
 dossier in [`rework/`](rework/README.md); the execution plan lives in
 [`rework/ROADMAP.md`](rework/ROADMAP.md). Release notes: [`CHANGELOG.md`](CHANGELOG.md).
 
-Version 0.4.8 (pre-1.0: usable, but not production-stable yet).
+Version 0.5.0 (pre-1.0: usable, but not production-stable yet).
 
 ## Screenshots
 
@@ -43,6 +43,7 @@ Milestones M0–M1.4 are done; the GUI is usable with a local shell:
 | Profiles | Tools → Profiles lists the profiles, switches to one in place, creates a new one (optional master password) and deletes with confirmation — no CLI needed; the last switch is remembered in `<root>/active` |
 | Command palette | `Ctrl+Shift+P` (or Tools → Command palette) filters the 526 registry actions by id/text and runs the selection with Enter |
 | Data registry | 526 actions + 269 options from the dossier (`--dump`) |
+| Windows | one binary for Linux and Windows: `src/platform.rs` swaps shell (`pwsh.exe`/`powershell.exe`), home, fonts, desktop theme, URI opener and CPU/MEM counters; `packaging/windows.sh` builds the portable zip and NSIS installer. Status, gaps and roadmap: [`docs/windows-support.md`](docs/windows-support.md) |
 
 Not there yet: docked panes, triggers/applets, ZMODEM, serial. Full list and
 cut list in ROADMAP §1.
@@ -53,11 +54,11 @@ Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical ses
 
 ```bash
 cargo build --release
-cargo test                          # 178 tests, no framework
+cargo test                          # 182 tests, no framework
 
 ./target/release/neoterm            # no arguments = open the GUI window (login shell)
 ./target/release/neoterm --settings # open the window with the Settings dialog
-./target/release/neoterm --version                      # 0.4.4
+./target/release/neoterm --version                      # 0.5.0
 ./target/release/neoterm --window                       # login shell ($SHELL)
 ./target/release/neoterm --window -- vim file.txt       # any program
 ./target/release/neoterm --window --lock -- tmux        # lock screen first

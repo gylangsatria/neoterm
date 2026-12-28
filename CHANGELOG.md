@@ -12,7 +12,10 @@ Versioning follows [SemVer](https://semver.org/).
   (+ `NEOTERM_SIGN_PASSWORD`) or `NEOTERM_SIGN_CMD` is set, using `signtool` or
   `osslsigncode`. That is what Windows Smart App Control requires: unsigned
   binaries are blocked, and a certificate from a public CA is the only way
-  through. Without a certificate the build stays unsigned and says so.
+  through. Without a certificate the build stays unsigned and says so. README
+  and `docs/windows-support.md` now spell out that Windows 11 users have to
+  turn Smart App Control off before installing an unsigned build (or build with
+  a signed certificate), and that turning it back on needs a Windows reset.
 
 ## [0.5.0] — 2026-12-28
 

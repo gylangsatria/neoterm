@@ -23,7 +23,7 @@ tree is shared, so one binary builds for both.
 | PTY | `portable-pty` ConPTY (Windows 10 1809+) |
 | CPU/MEM sparkline | `GetSystemTimes` + `GlobalMemoryStatusEx` (`src/sysmon.rs`, `/proc` stays on Linux) |
 | Console window | GUI start detaches the console (`FreeConsole`); CLI modes keep stdout |
-| Packages | `packaging/windows.sh` → `dist/neoterm_<ver>_win64.zip` (portable: exe + `.ico` + LICENSE + README) and `dist/neoterm_<ver>_win64_setup.exe` (NSIS ≥ 3.09, 64-bit stub, per-user `%LOCALAPPDATA%\Programs\NeoTerm`, Start Menu + optional Desktop shortcut, uninstaller, Add/Remove Programs entry) |
+| Packages | `packaging/windows.sh` → `dist/neoterm_<ver>_win64.zip` (portable: exe + `.ico` + LICENSE + README) and `dist/neoterm_<ver>_win64_setup.exe` (NSIS ≥ 3.09, 64-bit stub, per-user `%LOCALAPPDATA%\Programs\NeoTerm`, Start Menu + optional Desktop shortcut, uninstaller, Add/Remove Programs entry). Unsigned by default, so Smart App Control must be off to install — see below |
 
 ## Smart App Control
 
@@ -35,6 +35,20 @@ Program" — "unknown, unsigned code are blocked by default"
 A self-signed or machine-local certificate does not satisfy it, and the
 default MIT build ships unsigned, so `neoterm.exe` and the setup are refused
 ("This app can't run on your PC" / blocked install).
+
+### Installing an unsigned build
+
+Smart App Control has to be turned off before the installer or the portable
+exe will start:
+
+1. Settings → Privacy & security → Windows Security → App & browser control →
+   Smart App Control settings → **Off**.
+2. Run `neoterm_<ver>_win64_setup.exe`, or unzip the portable archive and
+   start `neoterm.exe`.
+
+There is no per-app allowlist to add NeoTerm to, and Windows will not turn
+Smart App Control back on without a reset or reinstall — keeping it on is only
+possible with a signed build (below).
 
 `packaging/windows.sh` signs the whole chain when one of these is set:
 
@@ -58,10 +72,6 @@ Signing) driven through `NEOTERM_SIGN_CMD`, or the Microsoft Store (Store-signed
 packages bypass Smart App Control without a local certificate). Verify a build
 with `osslsigncode verify -in dist/neoterm_<ver>_win64_setup.exe` or
 `signtool verify /pa /v ...`.
-
-On a machine with Smart App Control on, the only local workaround is turning it
-off (Settings → Windows Security → App & browser control → Smart App Control
-settings), and it cannot be turned back on without resetting Windows.
 
 ## Next
 
@@ -128,6 +138,10 @@ Results on 2026-12-28 (mingw gcc 13, wine 10, `x86_64-pc-windows-gnu`):
   the app); a 32-bit NSIS stub cannot run on a 64-bit-only Wine prefix.
   The exe imports only DLLs Windows ships (no libgcc/vcruntime), checked by
   `packaging/windows.sh` via `objdump -p`.
+- Signing hook: exercised with a stub signer through `NEOTERM_SIGN_CMD` — the
+  staged exe, the temp uninstaller from `!uninstfinalize` and the setup all
+  reached the signer; a real certificate and Smart App Control itself are
+  untested here.
 
 On Windows:
 

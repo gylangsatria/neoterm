@@ -79,10 +79,25 @@ packaging/windows.sh all        # -> dist/neoterm_<ver>_win64.zip, dist/neoterm_
 packaging/windows.sh installer  # installer only (needs makensis / NSIS 3)
 ```
 
-Smart App Control refuses unsigned executables; set `NEOTERM_SIGN_CERT` +
-`NEOTERM_SIGN_PASSWORD` (public-CA Authenticode PFX) or `NEOTERM_SIGN_CMD` and
-the script signs `neoterm.exe`, the setup and its uninstaller — see
-[`docs/windows-support.md`](docs/windows-support.md#smart-app-control).
+**Windows: turn Smart App Control off first.** Smart App Control (Windows 11)
+blocks every unsigned executable, and the artifacts above are unsigned by
+default. With it left on, running `neoterm_<ver>_win64_setup.exe`, the portable
+`neoterm.exe` or an installed shortcut fails with "This app can't run on your
+PC", and the installer is stopped before it starts. There is no per-app
+allowlist, so either:
+
+1. **Turn Smart App Control off before installing** — Settings → Privacy &
+   security → Windows Security → App & browser control → Smart App Control
+   settings → Off, then run the installer (or the portable exe). Windows will
+   not turn it back on without a reset or reinstall of Windows; that is a
+   Windows rule, not a NeoTerm one.
+2. **Use a signed build** — set `NEOTERM_SIGN_CERT` + `NEOTERM_SIGN_PASSWORD`
+   (Authenticode PFX from a public CA; a self-signed certificate does not
+   count) or `NEOTERM_SIGN_CMD`, and `packaging/windows.sh` signs
+   `neoterm.exe`, the setup and its uninstaller; those run with Smart App
+   Control still on.
+
+Details: [`docs/windows-support.md`](docs/windows-support.md#smart-app-control).
 
 Sessions and secrets (M3):
 
@@ -234,8 +249,8 @@ built by one script; output lands in `dist/`.
 packaging/package.sh all          # build release, then .deb + .AppImage
 packaging/package.sh deb          # .deb only
 packaging/package.sh appimage --no-build   # reuse target/release/neoterm
-sudo dpkg -i dist/neoterm_0.4.7_amd64.deb  # install (deps resolved from ldd)
-chmod +x dist/neoterm_0.4.7_x86_64.AppImage && ./dist/neoterm_0.4.7_x86_64.AppImage
+sudo dpkg -i dist/neoterm_0.5.0_amd64.deb  # install (deps resolved from ldd)
+chmod +x dist/neoterm_0.5.0_x86_64.AppImage && ./dist/neoterm_0.5.0_x86_64.AppImage
 ```
 
 The `.deb` `Depends:` line is derived from `ldd` + `dpkg -S` (plus the winit/glow

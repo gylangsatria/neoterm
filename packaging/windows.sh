@@ -8,6 +8,9 @@
 # existing `target/<triple>/release/neoterm.exe`. Installer needs `makensis`
 # (NSIS 3). Work happens in `packaging/build/`, output in `dist/`.
 #
+# Unsigned output is blocked by Windows 11 Smart App Control: either the user
+# turns Smart App Control off, or the build is signed (below).
+#
 # Authenticode signing (what Windows Smart App Control requires, needs a public
 # CA certificate — self-signed does not help):
 #   NEOTERM_SIGN_CERT=neoterm.pfx NEOTERM_SIGN_PASSWORD=... packaging/windows.sh all

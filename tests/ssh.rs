@@ -573,6 +573,7 @@ fn cli_profile_saves_and_lists_sessions() {
     std::fs::create_dir_all(&home).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .args([
             "--profile",
             "--save",
@@ -605,6 +606,7 @@ fn cli_profile_saves_and_lists_sessions() {
     // `--list` on the same profile reads that session back.
     let listed = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .args(["--profile", "--list"])
         .output()
         .unwrap();
@@ -621,6 +623,7 @@ fn free_port() -> u16 {
 }
 
 /// A `ProxyCommand` (`nc`) must carry the SSH stream end to end.
+#[cfg(unix)]
 #[test]
 fn proxy_command_carries_the_session() {
     let (port, _, _guard) = start_server();

@@ -1,4 +1,4 @@
-//! CPU/memory history for the statusbar sparkline; Linux reads `/proc`, other OSes stay empty.
+//! CPU/memory history for the statusbar sparkline; Linux reads `/proc`, Windows calls `kernel32`.
 
 use std::collections::VecDeque;
 
@@ -16,6 +16,7 @@ pub struct Sysmon {
 
 impl Sysmon {
     /// Read one local sample; a failed read leaves the history untouched.
+    #[cfg(not(windows))]
     pub fn sample(&mut self) {
         for path in ["/proc/stat", "/proc/meminfo"] {
             if let Ok(text) = std::fs::read_to_string(path) {
@@ -24,23 +25,38 @@ impl Sysmon {
         }
     }
 
+    /// Read one local sample; a failed read leaves the history untouched.
+    #[cfg(windows)]
+    pub fn sample(&mut self) {
+        if let Some((total, idle)) = kernel32::cpu_times() {
+            self.record_cpu(total, idle);
+        }
+        if let Some(percent) = kernel32::mem_percent() {
+            push(&mut self.mem, percent);
+        }
+    }
+
     /// Parse a `/proc` dump (`/proc/stat` or `/proc/meminfo`, or both concatenated,
     /// which is what the SSH worker sends); unrecognized text is ignored.
     pub fn feed(&mut self, text: &str) {
         if let Some((total, idle)) = cpu_times(text) {
-            let total_delta = total.saturating_sub(self.prev_total);
-            let idle_delta = idle.saturating_sub(self.prev_idle);
-            // The first sample has no previous tick, so it carries no percentage.
-            if self.prev_total != 0 && total_delta > 0 {
-                let busy = (total_delta - idle_delta) as f32 / total_delta as f32 * 100.0;
-                push(&mut self.cpu, busy);
-            }
-            self.prev_total = total;
-            self.prev_idle = idle;
+            self.record_cpu(total, idle);
         }
         if let Some(percent) = mem_percent(text) {
             push(&mut self.mem, percent);
         }
+    }
+
+    fn record_cpu(&mut self, total: u64, idle: u64) {
+        let total_delta = total.saturating_sub(self.prev_total);
+        let idle_delta = idle.saturating_sub(self.prev_idle);
+        // The first sample has no previous tick, so it carries no percentage.
+        if self.prev_total != 0 && total_delta > 0 {
+            let busy = (total_delta - idle_delta) as f32 / total_delta as f32 * 100.0;
+            push(&mut self.cpu, busy);
+        }
+        self.prev_total = total;
+        self.prev_idle = idle;
     }
 
     pub fn cpu(&self) -> &VecDeque<f32> {
@@ -97,9 +113,93 @@ fn kb(field: &str) -> Option<u64> {
     field.split_whitespace().next()?.parse().ok()
 }
 
+#[cfg(windows)]
+mod kernel32 {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    impl FileTime {
+        fn ticks(&self) -> u64 {
+            (self.high as u64) << 32 | self.low as u64
+        }
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    unsafe extern "system" {
+        fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    /// `kernel` already includes idle time, so total = kernel + user.
+    pub(super) fn cpu_times() -> Option<(u64, u64)> {
+        let (mut idle, mut kernel, mut user) = (
+            FileTime { low: 0, high: 0 },
+            FileTime { low: 0, high: 0 },
+            FileTime { low: 0, high: 0 },
+        );
+        // SAFETY: all three pointers are valid for the duration of the call.
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        (ok != 0).then(|| (kernel.ticks() + user.ticks(), idle.ticks()))
+    }
+
+    pub(super) fn mem_percent() -> Option<f32> {
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        // SAFETY: `length` is filled as the API requires and the buffer is writable.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        (ok != 0 && status.total_phys != 0).then_some(status.memory_load as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn sample_reads_windows_counters() {
+        let mut sysmon = Sysmon::default();
+        sysmon.sample();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        sysmon.sample();
+        assert!(
+            sysmon
+                .mem()
+                .back()
+                .is_some_and(|p| (0.0..=100.0).contains(p))
+        );
+        assert!(
+            sysmon
+                .cpu()
+                .back()
+                .is_some_and(|p| (0.0..=100.0).contains(p))
+        );
+    }
 
     #[test]
     fn cpu_times_count_idle_and_iowait() {

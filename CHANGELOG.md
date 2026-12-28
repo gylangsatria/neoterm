@@ -14,8 +14,11 @@ Versioning follows [SemVer](https://semver.org/).
   (`url.dll,FileProtocolHandler`), SSH `proxyCommand` through `cmd.exe /C`,
   fonts from `%WINDIR%\Fonts` (Consolas/Cascadia, `seguisym.ttf` braille,
   `msyh.ttc` CJK), desktop dark mode + accent from the registry, PSReadLine
-  history for autosuggest, and separator-safe local paths. Roadmap and known
-  gaps: `docs/windows-support.md`.
+  history for autosuggest, SSH agent through the OpenSSH named pipe, CPU/MEM
+  sparkline from `GetSystemTimes` / `GlobalMemoryStatusEx`, and separator-safe
+  local paths. Tests that need Unix semantics (`chmod`, `sh`, `nc`) are gated;
+  `HOME`-based CLI tests also set `USERPROFILE`. Roadmap and known gaps:
+  `docs/windows-support.md`.
 
 ## [0.4.8] — 2026-12-22
 

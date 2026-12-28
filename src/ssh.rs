@@ -150,7 +150,7 @@ impl client::Handler for Client {
         reply: russh::client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        let Ok(agent) = AgentClient::connect_env().await else {
+        let Ok(agent) = connect_agent().await else {
             reply
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
@@ -541,11 +541,28 @@ async fn authenticate(
     Ok(())
 }
 
+type DynAgent = AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>>;
+
+/// Agent from `$SSH_AUTH_SOCK` (Unix socket) or the OpenSSH named pipe on Windows.
+async fn connect_agent() -> Result<DynAgent, russh::keys::Error> {
+    #[cfg(unix)]
+    {
+        Ok(AgentClient::connect_env().await?.dynamic())
+    }
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("SSH_AUTH_SOCK")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".into());
+        Ok(AgentClient::connect_named_pipe(path).await?.dynamic())
+    }
+}
+
 async fn agent_auth(
     handle: &mut Handle<Client>,
     endpoint: &Endpoint,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let mut agent = AgentClient::connect_env().await?;
+    let mut agent = connect_agent().await?;
     for identity in agent.request_identities().await? {
         let public = identity.public_key().into_owned();
         let hash = if public.algorithm().is_rsa() {

@@ -200,13 +200,21 @@ impl russh_sftp::server::Handler for Fs {
         path: SftpString,
         attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
-        use std::os::unix::fs::PermissionsExt;
         let Some(mode) = attrs.permissions else {
             return Err(StatusCode::OpUnsupported);
         };
-        std::fs::set_permissions(local(&path), std::fs::Permissions::from_mode(mode & 0o7777))
-            .map_err(|_| StatusCode::NoSuchFile)?;
-        Ok(ok(id))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(local(&path), std::fs::Permissions::from_mode(mode & 0o7777))
+                .map_err(|_| StatusCode::NoSuchFile)?;
+            return Ok(ok(id));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+            Err(StatusCode::OpUnsupported)
+        }
     }
 
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
@@ -448,6 +456,7 @@ fn a_folder_download_walks_the_tree() {
     let _ = std::fs::remove_dir_all(root_dir().join("incoming"));
 }
 
+#[cfg(unix)]
 #[test]
 fn chmod_sets_the_bits_the_listing_reports() {
     let (endpoint, _guard) = start_server();

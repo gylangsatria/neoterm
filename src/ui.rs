@@ -8234,7 +8234,7 @@ mod settings_tests {
         assert_eq!(read.wheel_lines, 5.0);
         assert!(!read.copy_on_select);
         assert_eq!(read.program(), "/bin/zsh");
-        assert!(read.directory().unwrap().ends_with("/kerja"));
+        assert!(read.directory().unwrap().ends_with("kerja"));
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 

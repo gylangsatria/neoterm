@@ -76,6 +76,7 @@ fn profile_saves_a_password_manager_entry_and_links_a_session() {
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("NEOTERM_MASTER_PASSWORD", "master")
             .env("NEOTERM_SAVED_PASSWORD", "rahasia")
             .args(args)
@@ -140,6 +141,7 @@ fn profile_choice_sticks_for_the_next_start() {
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("NEOTERM_HOME", &home)
             .args(args)
             .output()
@@ -175,6 +177,7 @@ fn profile_saves_the_password_encrypted() {
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .args(args)
             .output()
             .unwrap()
@@ -184,6 +187,7 @@ fn profile_saves_the_password_encrypted() {
     // Master password via env: `--password` must not appear in argv next to it.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_neoterm"))
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("NEOTERM_MASTER_PASSWORD", "master")
         .args([
             "--profile",

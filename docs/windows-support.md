@@ -21,38 +21,61 @@ tree is shared, so one binary builds for both.
 | Paths | `short_path`, `~/` expansion, default download dir and explorer joins use `Path`, not `/` splits |
 | Clipboard | `arboard` win32 clipboard; X11 primary selection stays Linux-only |
 | PTY | `portable-pty` ConPTY (Windows 10 1809+) |
+| CPU/MEM sparkline | `GetSystemTimes` + `GlobalMemoryStatusEx` (`src/sysmon.rs`, `/proc` stays on Linux) |
 
 ## Next
 
 1. **Working directory without OSC 7** — `src/pty.rs::cwd()` reads
    `/proc/<pid>/cwd`, absent on Windows. Add a native fallback
    (`NtQueryInformationProcess`) or a shell-integration prompt that emits OSC 7.
-2. **CPU/MEM sparkline** — `src/sysmon.rs` reads `/proc`; wire `GetSystemTimes`
-   and `GlobalMemoryStatusEx` behind `platform`.
-3. **Font lookup** — replace the fixed family→file table with DirectWrite
+2. **Font lookup** — replace the fixed family→file table with DirectWrite
    enumeration, and pass the collection index for `.ttc` (msyh, msgothic).
-4. **Desktop accent coverage** — when Windows picks the accent from the wallpaper
+3. **Desktop accent coverage** — when Windows picks the accent from the wallpaper
    the `AccentColor` value is absent; fall back to `ColorizationColor`.
-5. **Tests** — integration tests that set `HOME`, spawn `sh` or read `/proc`
-   (`tests/menu.rs`, `tests/ssh.rs`, `src/pty.rs`) need `#[cfg(unix)]` gates or
-   Windows equivalents; add a `windows-latest` CI job.
-6. **Toolchain doc** — MSVC Build Tools (C compiler for `rquickjs-sys` and
+4. **CI** — add a `windows-latest` job (`cargo build`, `cargo test`,
+   `--dump` smoke). `HOME`-based CLI tests already set `USERPROFILE`;
+   tests that need Unix semantics (`chmod`, `sh`, `nc`, `/proc`) are gated.
+5. **Toolchain doc** — MSVC Build Tools (C compiler for `rquickjs-sys` and
    `ring`), NASM for `ring` on x86_64-msvc.
-7. **Packaging** — `.ico`, MSI (`cargo-wix`) or Inno Setup; keep the console
+6. **Packaging** — `.ico`, MSI (`cargo-wix`) or Inno Setup; keep the console
    subsystem so `--dump` / `--ssh` / `--sftp` print, or split `neoterm-gui.exe`.
-8. **Key defaults** — review xterm-style bindings against Windows Terminal habits
+7. **Key defaults** — review xterm-style bindings against Windows Terminal habits
    (Ctrl+C with a selection, Ctrl+Shift+V).
-9. **Data dir convention** — decide whether `%APPDATA%\neoterm` should replace
+8. **Data dir convention** — decide whether `%APPDATA%\neoterm` should replace
    `%USERPROFILE%\.neoterm`.
+9. **`ProxyCommand` coverage** — the Unix test drives `exec nc %h %p`; add a
+   Windows-native relay test for the `cmd.exe /C` path.
 
 ## Verify
 
-On Linux (cross-check of the Windows-only module):
+On Linux (cross-build + headless smoke under Wine):
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
-cargo check --target x86_64-pc-windows-gnu   # needs a mingw gcc for ring/rquickjs-sys
+cargo build --target x86_64-pc-windows-gnu   # needs a mingw gcc + headers for ring/rquickjs-sys
+cargo test --target x86_64-pc-windows-gnu --no-run
 ```
+
+Wine needs `WINEDLLPATH` pointing at a directory with both `x86_64-unix` and
+`x86_64-windows` wine DLLs, `WINEDATADIR` for `nls/`, and `zlib1.dll` from
+`libz-mingw-w64` in the prefix `system32`.
+
+Results on 2026-12-28 (mingw gcc 13, wine 10, `x86_64-pc-windows-gnu`):
+
+- `cargo build --target x86_64-pc-windows-gnu` — clean (same 9 pre-existing
+  warnings as Linux).
+- `cargo test --target x86_64-pc-windows-gnu` executed under Wine: lib 147/147,
+  `menu` 5/5, `script` 3/3, `sftp` 6/6, `ssh` 14/14, `telnet` 2/2.
+- Headless CLI smoke, 10 runs, diffed against the Linux build (output + exit
+  code + written profile tree): `--version`, `--dump`, `--theme [--list]`,
+  `--menu` (known + unknown action), `--statusbar` (JSON, `--lang id`,
+  `--cols/--rows`), `--script` (roots, `--action`, `--eval`, `--keymap`),
+  `--replay`, and `--profile` flows (init, save, list, one-key, plain) —
+  22/22 identical every run.
+- Not covered under Wine: GUI window (no display; `set_fonts`/OpenGL path) and
+  ConPTY (`--record` fails with os error 232 — Wine has no ConPTY). Verify both
+  on a real Windows machine with `cargo build --release`, `neoterm`, and
+  `neoterm --record --timeout 2000 -- cmd /c echo hi`.
 
 On Windows:
 

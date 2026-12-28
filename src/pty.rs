@@ -21,12 +21,27 @@ fn live_history_env(program: &str, existing: Option<&str>) -> Option<String> {
     })
 }
 
+/// How long `stop` waits for the reader thread to see EOF before letting it go.
+const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
+
 pub struct LocalSession {
-    master: Box<dyn MasterPty>,
+    master: Option<Box<dyn MasterPty>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child>,
     reader: Option<JoinHandle<()>>,
     screen: Option<Arc<Mutex<Screen>>>,
+}
+
+/// Poll a handle until it finishes; `false` leaves the thread detached.
+fn wait_finished(handle: &JoinHandle<()>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 impl LocalSession {
@@ -83,7 +98,7 @@ impl LocalSession {
         });
 
         Ok(Self {
-            master: pty.master,
+            master: Some(pty.master),
             writer,
             child,
             reader: Some(reader),
@@ -104,7 +119,9 @@ impl LocalSession {
             pixel_width: 0,
             pixel_height: 0,
         };
-        self.master.resize(size)?;
+        if let Some(master) = &self.master {
+            master.resize(size)?;
+        }
         if let Some(screen) = &self.screen {
             screen
                 .lock()
@@ -156,8 +173,13 @@ impl LocalSession {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
         }
+        // ConPTY keeps the output pipe open until `ClosePseudoConsole`, so the
+        // reader only sees EOF once the master is gone; join it after that.
+        self.master.take();
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            if wait_finished(&reader, READER_JOIN_TIMEOUT) {
+                let _ = reader.join();
+            }
         }
     }
 }
@@ -219,6 +241,33 @@ mod tests {
             live_history_env("bash", Some("")).as_deref(),
             Some("history -a")
         );
+    }
+
+    #[test]
+    fn wait_finished_gives_up_on_a_stuck_reader() {
+        let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30)));
+        assert!(!wait_finished(&stuck, Duration::from_millis(50)));
+        let done = std::thread::spawn(|| {});
+        assert!(wait_finished(&done, Duration::from_secs(1)));
+        let _ = done.join();
+    }
+
+    /// A grandchild still holding the slave keeps the reader from EOF; drop must not wait on it.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_session_with_a_live_grandchild_returns_promptly() {
+        let session = LocalSession::spawn(
+            "sh",
+            &["-c".to_owned(), "(trap '' HUP; sleep 5) & wait".to_owned()],
+            80,
+            24,
+            None,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        drop(session);
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     /// bash sends no OSC 7, so the header's cwd comes from `/proc`; that path is checked here.

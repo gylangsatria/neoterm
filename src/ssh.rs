@@ -694,9 +694,14 @@ impl Session for SshSession {
 impl Drop for SshSession {
     fn drop(&mut self) {
         let handle = &self.handle;
-        let _ = self
-            .runtime
-            .block_on(handle.disconnect(Disconnect::ByApplication, "bye", "en"));
+        // A dead link must not hold the window open; give the goodbye half a second.
+        let _ = self.runtime.block_on(async {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                handle.disconnect(Disconnect::ByApplication, "bye", "en"),
+            )
+            .await;
+        });
         self.jumps.clear();
     }
 }

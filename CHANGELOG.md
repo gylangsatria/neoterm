@@ -25,6 +25,17 @@ Versioning follows [SemVer](https://semver.org/).
   Programs entry). The GUI start detaches the console window; CLI modes keep
   stdout.
 
+### Fixed
+
+- **Windows window hung on close ("Not responding")** — `LocalSession::drop`
+  joined the reader thread while the pty master was still open; ConPTY only
+  breaks the output pipe once `ClosePseudoConsole` runs, so the join never
+  returned and the window stayed behind until the process was killed. The
+  pty is now closed before the join and the wait is capped at one second, so
+  a reader that never sees EOF (a live grandchild holding the slave on Unix,
+  a wedged ConPTY host on Windows) cannot block the close. Closing an SSH tab
+  bounds its `disconnect` handshake to half a second for the same reason.
+
 ## [0.4.8] — 2026-12-22
 
 ### Added

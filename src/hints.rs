@@ -13,7 +13,7 @@ const BUNDLED: &str = include_str!("../data/hints.json");
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
-    /// Hand the text to `xdg-open` (URLs, paths).
+    /// Hand the text to the platform opener (URLs, paths).
     Open,
     /// Put the text on the clipboard.
     #[default]

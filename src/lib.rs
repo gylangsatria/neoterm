@@ -6,6 +6,7 @@ pub mod hints;
 pub mod lang;
 pub mod menu;
 pub mod panes;
+pub mod platform;
 pub mod pty;
 pub mod script;
 pub mod session;

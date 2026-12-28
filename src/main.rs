@@ -84,7 +84,7 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         _ => {
             // Installed from a package the desktop entry runs `neoterm` with no arguments:
             // open the window straight away when there is a display to draw on.
-            if args.is_empty() && has_display() {
+            if args.is_empty() && neoterm::platform::has_display() {
                 return window(&[], false, false);
             }
             usage();
@@ -97,12 +97,6 @@ fn run(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn lang_override(args: &[String]) -> Option<lang::Lang> {
     let index = args.iter().position(|arg| arg == "--lang")?;
     args.get(index + 1).map(|code| lang::Lang::from_id(code))
-}
-
-/// True when a graphical session can be opened (X11 or Wayland).
-fn has_display() -> bool {
-    std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
-        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
 fn usage() {
@@ -516,7 +510,7 @@ impl SftpOptions {
     fn parse(args: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
         let mut opts = Self {
             target: String::new(),
-            user: std::env::var("USER").unwrap_or_else(|_| "root".to_owned()),
+            user: neoterm::platform::user_name(),
             port: 22,
             password: None,
             key: None,
@@ -676,7 +670,7 @@ fn session_spawn(accept_any_key: bool) -> ui::SessionSpawn {
         };
         match stored.protocol.as_str() {
             "shell" => {
-                let program = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned());
+                let program = neoterm::platform::default_shell();
                 let session = pty::LocalSession::spawn(&program, &[], 80, 24, cwd)
                     .map_err(|error| error.to_string())?;
                 Ok(ui::Opened {
@@ -800,7 +794,7 @@ impl SshOptions {
         let mut opts = Self {
             target: String::new(),
             jumps: Vec::new(),
-            user: std::env::var("USER").unwrap_or_else(|_| "root".to_owned()),
+            user: neoterm::platform::user_name(),
             port: 22,
             password: None,
             key: None,

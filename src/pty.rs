@@ -121,9 +121,8 @@ impl LocalSession {
     /// Child's working directory from `/proc/<pid>/cwd`; the fallback when the shell sends no OSC 7.
     pub fn cwd(&self) -> Option<String> {
         let pid = self.child.process_id()?;
-        std::fs::read_link(format!("/proc/{pid}/cwd"))
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned())
+        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        Some(cwd.to_string_lossy().into_owned())
     }
 
     /// Wait for the process; `false` on timeout.
@@ -223,6 +222,7 @@ mod tests {
     }
 
     /// bash sends no OSC 7, so the header's cwd comes from `/proc`; that path is checked here.
+    #[cfg(target_os = "linux")]
     #[test]
     fn cwd_falls_back_to_proc_for_a_local_shell() {
         let want = std::fs::canonicalize(std::env::temp_dir()).unwrap();

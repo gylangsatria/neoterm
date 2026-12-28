@@ -5,6 +5,18 @@ Versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Windows support (initial)** — OS-specific pieces moved to `src/platform.rs`
+  with a `#[cfg(windows)]` implementation, Linux behavior unchanged: display
+  probe, default shell (`pwsh.exe` / `powershell.exe`), `USERPROFILE` /
+  `USERNAME` for home, user and data dir, URI opener via `rundll32`
+  (`url.dll,FileProtocolHandler`), SSH `proxyCommand` through `cmd.exe /C`,
+  fonts from `%WINDIR%\Fonts` (Consolas/Cascadia, `seguisym.ttf` braille,
+  `msyh.ttc` CJK), desktop dark mode + accent from the registry, PSReadLine
+  history for autosuggest, and separator-safe local paths. Roadmap and known
+  gaps: `docs/windows-support.md`.
+
 ## [0.4.8] — 2026-12-22
 
 ### Added

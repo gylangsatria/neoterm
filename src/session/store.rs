@@ -392,8 +392,8 @@ impl Profile {
 pub fn data_root() -> PathBuf {
     match std::env::var_os("NEOTERM_HOME") {
         Some(root) if !root.is_empty() => PathBuf::from(root),
-        _ => match std::env::var_os("HOME") {
-            Some(home) => Path::new(&home).join(".neoterm"),
+        _ => match crate::platform::home_dir() {
+            Some(home) => home.join(".neoterm"),
             None => PathBuf::from(".neoterm"),
         },
     }

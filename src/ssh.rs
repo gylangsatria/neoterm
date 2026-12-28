@@ -71,17 +71,20 @@ impl Default for HostKeys {
     }
 }
 
-/// `~/.ssh/known_hosts`; without HOME it falls back to relative `.ssh/known_hosts`.
+/// `~/.ssh/known_hosts`; without a home dir it falls back to relative `.ssh/known_hosts`.
 fn default_known_hosts() -> std::path::PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => std::path::Path::new(&home).join(".ssh/known_hosts"),
+    match crate::platform::home_dir() {
+        Some(home) => home.join(".ssh").join("known_hosts"),
         None => std::path::Path::new(".ssh/known_hosts").to_owned(),
     }
 }
 
-/// Expand a leading `~` through `$HOME`.
+/// Expand a leading `~` through the home dir.
 fn expand_home(path: &str) -> std::path::PathBuf {
-    expand_under(path, std::env::var_os("HOME"))
+    expand_under(
+        path,
+        crate::platform::home_dir().map(|home| home.into_os_string()),
+    )
 }
 
 /// `~`-expanding path helper for callers outside this module (the GUI upload dialog).
@@ -224,8 +227,9 @@ async fn transport(
             return Ok(Box::new(stream));
         }
     };
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
+    let (shell, shell_args) = crate::platform::proxy_shell();
+    let mut child = tokio::process::Command::new(shell)
+        .args(shell_args)
         .arg(&command)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

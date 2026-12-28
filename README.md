@@ -49,7 +49,7 @@ cut list in ROADMAP §1.
 
 ## Build & run
 
-Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical session (X11/Wayland).
+Requires Rust ≥ 1.85 (edition 2024; `rquickjs` needs 1.87) and a graphical session (X11/Wayland on Linux, DWM on Windows). Windows builds need the MSVC C toolchain plus NASM for `ring`; the port status and gaps are tracked in [`docs/windows-support.md`](docs/windows-support.md).
 
 ```bash
 cargo build --release

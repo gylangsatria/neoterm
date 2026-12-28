@@ -15,6 +15,10 @@ use eframe::glow::HasContext as _;
 use crate::data::Registry;
 use crate::lang::{L, Lang, t};
 use crate::menu::{Item, Menubar};
+use crate::platform::{
+    cjk_font_path, desktop_accent, mono_font_path, symbols_font_path, system_is_dark,
+    system_mono_family,
+};
 use crate::script::Engine;
 use crate::session::Session;
 use crate::session::store::{Profile, StoredPassword};
@@ -310,183 +314,6 @@ impl Appearance {
             Self::System => system_is_dark(),
         }
     }
-}
-
-/// Desktop dark-mode preference (GNOME `gsettings`, then KDE `kreadconfig`); `None` if no tool answers.
-fn desktop_is_dark() -> Option<bool> {
-    if let Some(value) = shell_get(
-        "gsettings",
-        &["get", "org.gnome.desktop.interface", "color-scheme"],
-    ) {
-        let value = value.to_ascii_lowercase();
-        if value.contains("dark") {
-            return Some(true);
-        }
-        if value.contains("light") {
-            return Some(false);
-        }
-    }
-    // GTK3 has no `color-scheme`; its `gtk-theme` ends in `-dark` (GNOME, Mint, Cinnamon).
-    if let Some(value) = shell_get(
-        "gsettings",
-        &["get", "org.gnome.desktop.interface", "gtk-theme"],
-    ) {
-        return Some(value.contains("dark"));
-    }
-    for tool in ["kreadconfig6", "kreadconfig5"] {
-        if let Some(scheme) = kde_config(tool, "ColorScheme") {
-            return Some(scheme.contains("dark"));
-        }
-    }
-    None
-}
-
-/// KDE `kdeglobals` `[General]` value via `kreadconfig`, lowercased.
-fn kde_config(tool: &str, key: &str) -> Option<String> {
-    shell_get(
-        tool,
-        &["--file", "kdeglobals", "--group", "General", "--key", key],
-    )
-}
-
-/// The desktop's dark-mode setting, defaulting to dark when nothing answers.
-fn system_is_dark() -> bool {
-    desktop_is_dark().unwrap_or(true)
-}
-
-/// Desktop accent: GNOME `accent-color`, the elementary theme name, or KDE `kdeglobals` `AccentColor`.
-fn desktop_accent() -> Option<Color32> {
-    if let Some(name) = shell_get(
-        "gsettings",
-        &["get", "org.gnome.desktop.interface", "accent-color"],
-    ) && let Some(color) = gnome_accent(&name)
-    {
-        return Some(color);
-    }
-    if let Some(theme) = shell_get(
-        "gsettings",
-        &["get", "org.gnome.desktop.interface", "gtk-theme"],
-    ) && let Some(color) = [
-        "blueberry",
-        "bubblegum",
-        "grape",
-        "strawberry",
-        "cocoa",
-        "orange",
-        "banana",
-        "lime",
-        "mint",
-        "slate",
-    ]
-    .iter()
-    .find(|name| theme.contains(*name))
-    .and_then(|name| elementary_accent(name))
-    {
-        return Some(color);
-    }
-    for tool in ["kreadconfig6", "kreadconfig5"] {
-        if let Some(value) = kde_config(tool, "AccentColor")
-            && let Some(color) = parse_csv_rgb(&value)
-        {
-            return Some(color);
-        }
-    }
-    None
-}
-
-/// KDE stores `AccentColor` as `"61,174,233"`.
-fn parse_csv_rgb(value: &str) -> Option<Color32> {
-    let mut parts = value.split(',').map(|part| part.trim().parse::<u8>());
-    match (parts.next()?, parts.next()?, parts.next()?) {
-        (Ok(r), Ok(g), Ok(b)) => Some(Color32::from_rgb(r, g, b)),
-        _ => None,
-    }
-}
-
-/// GNOME accent names -> colors (the Adwaita palette).
-fn gnome_accent(name: &str) -> Option<Color32> {
-    let hex = match name.trim().to_ascii_lowercase().as_str() {
-        "blue" => 0x3584e4,
-        "teal" => 0x2190a4,
-        "green" => 0x3a944a,
-        "yellow" => 0xc88800,
-        "orange" => 0xed5b00,
-        "red" => 0xe62d42,
-        "pink" => 0xd56199,
-        "purple" => 0x9141ac,
-        "slate" => 0x6f8396,
-        _ => return None,
-    };
-    Some(Color32::from_rgb(
-        (hex >> 16) as u8,
-        (hex >> 8) as u8,
-        hex as u8,
-    ))
-}
-
-/// elementary accent names -> their `*_500` color.
-fn elementary_accent(name: &str) -> Option<Color32> {
-    let hex = match name {
-        "blueberry" => 0x3689e6,
-        "bubblegum" => 0xde3e80,
-        "grape" => 0xa56de2,
-        "strawberry" => 0xc6262e,
-        "cocoa" => 0x986a44,
-        "orange" => 0xf37329,
-        "banana" => 0xf9c440,
-        "lime" => 0x68b723,
-        "mint" => 0x28bca3,
-        "slate" => 0x667885,
-        _ => return None,
-    };
-    Some(Color32::from_rgb(
-        (hex >> 16) as u8,
-        (hex >> 8) as u8,
-        hex as u8,
-    ))
-}
-
-/// Run a desktop setting tool and return the trimmed, lowercased stdout.
-fn shell_get(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(
-        String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .to_ascii_lowercase(),
-    )
-}
-
-/// The desktop's monospace family (GNOME/KDE), used when `text.fontFamily1` is empty.
-fn system_mono_family() -> String {
-    if let Some(value) = shell_get(
-        "gsettings",
-        &["get", "org.gnome.desktop.interface", "monospace-font-name"],
-    ) {
-        // "Roboto Mono 10" -> "roboto mono".
-        let mut parts: Vec<&str> = value.split_whitespace().collect();
-        if parts.last().is_some_and(|last| last.parse::<f32>().is_ok()) {
-            parts.pop();
-        }
-        return parts.join(" ");
-    }
-    for tool in ["kreadconfig6", "kreadconfig5"] {
-        // KDE format: "Roboto Mono,10,-1,5,50,..." -> family before the first comma.
-        if let Some(value) = kde_config(tool, "fixed") {
-            return value
-                .split(',')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
-        }
-    }
-    String::new()
 }
 
 /// Menu commands mapped to the UI; the rest run as script actions.
@@ -2756,7 +2583,7 @@ impl TermApp {
         }
     }
 
-    /// A hint's action: `open` goes through `xdg-open` (URL/path), anything else is copied.
+    /// A hint's action: `open` goes to the platform opener (URL/path), anything else is copied.
     fn activate_hint(&mut self, rule: usize, text: &str) {
         match self.hints.rule(rule).map(|rule| rule.action) {
             Some(crate::hints::Action::Open) => open_link(text),
@@ -4432,9 +4259,7 @@ impl TermApp {
 
     /// Where a download goes when the dialog's folder field is left empty.
     fn default_download_dir() -> Option<std::path::PathBuf> {
-        std::env::var("HOME")
-            .ok()
-            .map(|home| std::path::PathBuf::from(home).join("Downloads/neoterm"))
+        crate::platform::home_dir().map(|home| home.join("Downloads").join("neoterm"))
     }
 
     /// Download `remote` to a local path (SFTP `get`); rows land in the Transfers list.
@@ -5074,15 +4899,9 @@ impl TermApp {
         // Stamp the read so a missing/failed read does not retry every frame.
         self.history_at = Instant::now();
         // Last commands from the login shell's history; newest last (shown reversed).
-        let Some(home) = std::env::var_os("HOME") else {
-            return;
-        };
-        let home = std::path::Path::new(&home);
-        let file = match std::env::var("SHELL") {
-            Ok(shell) if shell.ends_with("zsh") => home.join(".zsh_history"),
-            _ => home.join(".bash_history"),
-        };
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Some(text) = crate::platform::shell_history()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+        else {
             return;
         };
         // zsh writes `: <ts>:<dur>;cmd`; strip that prefix and the `#<ts>` lines bash adds.
@@ -5136,7 +4955,8 @@ fn form_row(ui: &mut egui::Ui, label: &str, field: impl FnOnce(&mut egui::Ui)) {
 
 /// Explorer breadcrumb: keep the last two path components, prefix with `…`.
 fn short_path(path: &str) -> String {
-    let mut parts: Vec<&str> = path
+    let normalized = path.replace('\\', "/");
+    let mut parts: Vec<&str> = normalized
         .trim_end_matches('/')
         .rsplit('/')
         .filter(|p| !p.is_empty())
@@ -5146,7 +4966,8 @@ fn short_path(path: &str) -> String {
     if tail.is_empty() {
         return "/".to_owned();
     }
-    if path.starts_with('/') {
+    let absolute = normalized.starts_with('/') || normalized.get(1..2) == Some(":");
+    if absolute {
         format!("…/{}", tail.join("/"))
     } else {
         tail.join("/")
@@ -5263,7 +5084,7 @@ pub struct ShellCommand {
 impl ShellCommand {
     /// The login shell from `$SHELL` (or `sh`); used when nothing is configured.
     pub fn default_program() -> String {
-        std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned())
+        crate::platform::default_shell()
     }
 }
 
@@ -5610,15 +5431,15 @@ impl Settings {
         if path.is_empty() {
             return None;
         }
-        if path != "~" && !path.starts_with("~/") {
+        if path != "~" && !path.starts_with("~/") && !path.starts_with("~\\") {
             return Some(path.to_owned());
         }
-        let home = std::env::var("HOME").unwrap_or_default();
-        let tail = path.trim_start_matches('~').trim_start_matches('/');
+        let home = crate::platform::home_dir().unwrap_or_default();
+        let tail = path.trim_start_matches('~').trim_start_matches(['/', '\\']);
         Some(if tail.is_empty() {
-            home
+            home.to_string_lossy().into_owned()
         } else {
-            format!("{}/{tail}", home.trim_end_matches('/'))
+            home.join(tail).to_string_lossy().into_owned()
         })
     }
 }
@@ -5774,7 +5595,9 @@ impl TermApp {
             explorer_path: settings
                 .directory()
                 .filter(|path| std::path::Path::new(path).is_dir())
-                .or_else(|| std::env::var("HOME").ok())
+                .or_else(|| {
+                    crate::platform::home_dir().map(|home| home.to_string_lossy().into_owned())
+                })
                 .unwrap_or_else(|| "/".to_owned()),
             explorer_entries: Vec::new(),
             explorer_error: None,
@@ -5808,7 +5631,9 @@ impl TermApp {
             passwords: Vec::new(),
             upload_form: None,
             picker: None,
-            last_local_dir: std::env::var("HOME").unwrap_or_default(),
+            last_local_dir: crate::platform::home_dir()
+                .map(|home| home.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             download_form: None,
             rename_form: None,
             pane_rename: None,
@@ -7489,9 +7314,9 @@ fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     bytes
 }
 
-/// Open a URL through the platform opener (ponytail: Linux `xdg-open` only).
+/// Open a URL through the platform opener.
 fn open_link(uri: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
+    crate::platform::open_uri(uri);
 }
 
 /// Hint label for match `index`: home row first, so one hand covers 36 hints.
@@ -7713,7 +7538,7 @@ fn expand_dir(dir: &str, cwd: &str) -> Option<std::path::PathBuf> {
         std::path::PathBuf::from(cwd)
     } else if dir.starts_with('~') {
         crate::ssh::expand_home_path(dir)
-    } else if dir.starts_with('/') {
+    } else if std::path::Path::new(dir).is_absolute() {
         std::path::PathBuf::from(dir)
     } else {
         std::path::Path::new(cwd).join(dir)
@@ -8323,7 +8148,7 @@ fn write_ppm(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
 }
 
 /// User monospace font (`text.fontFamily1`) + a CJK fallback; both optional.
-fn install_fonts(ctx: &egui::Context, family: &str) {
+pub(crate) fn install_fonts(ctx: &egui::Context, family: &str) {
     let mut fonts = egui::FontDefinitions::default();
     // The chosen family goes first so it is used, CJK only fills the gaps it cannot cover.
     let extra = [
@@ -8359,104 +8184,6 @@ fn install_fonts(ctx: &egui::Context, family: &str) {
     }
 }
 
-/// Fontconfig's file for `name`, only when it is monospace (`spacing` 100).
-fn mono_font_path(name: &str) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let output = std::process::Command::new("fc-match")
-        .args(["-f", "%{file}\t%{spacing}", name])
-        .output()
-        .ok()?;
-    let listed = String::from_utf8(output.stdout).ok()?;
-    let (path, spacing) = listed.split_once('\t')?;
-    (spacing.trim() == "100" && !path.is_empty()).then(|| path.to_owned())
-}
-
-/// Braille block (U+2800-28FF): progress bars and spinners draw with it, and most
-/// mono fonts ship none. Monospace first so the bar cells keep the grid.
-fn symbols_font_path() -> Option<String> {
-    let output = std::process::Command::new("fc-list")
-        .args(["-f", "%{file}\t%{spacing}\n", ":charset=2800-28ff"])
-        .output()
-        .ok()?;
-    let listed = String::from_utf8(output.stdout).ok()?;
-    let fonts: Vec<(&str, &str)> = listed
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(path, _)| !path.is_empty())
-        .collect();
-    fonts
-        .iter()
-        .find(|(_, spacing)| spacing.trim() == "100")
-        .or_else(|| fonts.first())
-        .map(|(path, _)| (*path).to_owned())
-}
-
-/// `fc-match` can lack CJK glyphs, so use `fc-list :lang=zh` (coverage-filtered).
-fn cjk_font_path() -> Option<String> {
-    let output = std::process::Command::new("fc-list")
-        .args(["-f", "%{file}\n", ":lang=zh"])
-        .output()
-        .ok()?;
-    let listed = String::from_utf8(output.stdout).ok()?;
-    let paths: Vec<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
-    paths
-        .iter()
-        .find(|path| path.contains("NotoSansCJK-Regular"))
-        .or_else(|| paths.first())
-        .map(|path| (*path).to_owned())
-}
-
-#[cfg(test)]
-mod desktop_tests {
-    use super::*;
-
-    #[test]
-    fn parses_desktop_accent_and_font_values() {
-        // KDE `AccentColor` is `"r,g,b"`; unknown names give no color.
-        assert_eq!(
-            parse_csv_rgb("61, 174, 233"),
-            Some(Color32::from_rgb(61, 174, 233))
-        );
-        assert_eq!(parse_csv_rgb("not,rgb"), None);
-        // GNOME accent names and elementary theme names both resolve.
-        assert!(gnome_accent("purple").is_some());
-        assert!(gnome_accent("nope").is_none());
-        assert_eq!(
-            elementary_accent("blueberry"),
-            Some(Color32::from_rgb(0x36, 0x89, 0xe6))
-        );
-        // An unmatched name is not a color.
-        assert!(elementary_accent("default").is_none());
-    }
-
-    #[test]
-    fn braille_progress_bars_get_a_font() {
-        // Fontconfig is the source; a box without any braille font is out of scope here.
-        if symbols_font_path().is_none() {
-            return;
-        }
-        let ctx = egui::Context::default();
-        install_fonts(&ctx, "");
-        // compose v5 draws its pull bar and spinner with these exact cells.
-        let wanted = "⠀⡀⣀⣄⣤⣦⣶⣷⣿⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✔";
-        let mut missing = Vec::new();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            ctx.fonts_mut(|fonts| {
-                for c in wanted.chars() {
-                    if !fonts.has_glyph(&FontId::monospace(14.0), c) {
-                        missing.push(c);
-                    }
-                }
-            });
-        });
-        assert!(missing.is_empty(), "bar tofu: {missing:?}");
-    }
-}
-
-#[cfg(test)]
 mod settings_tests {
     use super::*;
 
